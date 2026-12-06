@@ -1,0 +1,375 @@
+"""Parsen von Datei-/Ordnernamen und Erzeugen Plex-konformer Namen.
+
+Plex-Konvention für Filme:
+    /Filme/Titel (Jahr)/Titel (Jahr).mkv
+    /Filme/Titel (Jahr) {tmdb-603}/Titel (Jahr) {tmdb-603}.mkv
+    /Filme/Titel (Jahr) {edition-Director's Cut}/Titel (Jahr) {edition-Director's Cut}.mkv
+    /Filme/Titel (Jahr)/Titel (Jahr) - pt1.mkv   (mehrteilig)
+"""
+from __future__ import annotations
+
+import datetime
+import re
+import unicodedata
+from difflib import SequenceMatcher
+from typing import Optional
+
+VIDEO_EXT = {
+    ".mkv", ".mp4", ".m4v", ".avi", ".mov", ".wmv", ".mpg", ".mpeg", ".ts",
+    ".m2ts", ".mts", ".webm", ".flv", ".vob", ".divx", ".xvid", ".ogm", ".3gp", ".iso",
+}
+SUB_EXT = {".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt", ".smi", ".sup", ".ttml"}
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tbn", ".webp"}
+JUNK_EXT = {".txt", ".url", ".lnk", ".exe", ".bat", ".html", ".htm", ".sfv", ".md5",
+            ".par2", ".torrent", ".part", ".!qb", ".crdownload", ".db", ".ds_store"}
+
+# Unterordner, die Plex als Extras behandelt (bzw. die wir nicht als Film zählen)
+EXTRAS_DIRS = {
+    "behind the scenes", "deleted scenes", "featurettes", "interviews", "scenes",
+    "shorts", "trailers", "other", "extras", "sample", "samples", "subs", "subtitles",
+    "featurette", "trailer", "bonus",
+}
+LOCAL_EXTRA_SUFFIXES = (
+    "-behindthescenes", "-deleted", "-featurette", "-interview", "-scene",
+    "-short", "-trailer", "-other", "-extra",
+)
+
+TAG_RE = re.compile(r"\{(tmdb|imdb|tvdb|edition)-([^}]*)\}", re.I)
+ALT_ID_RE = re.compile(r"\[(tmdbid|imdbid|tvdbid|tmdb|imdb)[-=]([^\]]+)\]", re.I)
+IMDB_RE = re.compile(r"\b(tt\d{7,9})\b")
+PART_RE = re.compile(r"(?:^|[\s._-]+)(?:cd|disc|disk|dvd|part|pt)[\s._-]?(\d{1,2})$", re.I)
+PLEX_PART_RE = re.compile(r"\s+-\s+(?:cd|disc|disk|dvd|part|pt)(\d{1,2})$", re.I)
+YEAR_RE = re.compile(r"(?<![0-9])(1[89][0-9]{2}|20[0-9]{2})(?![0-9])")
+PLEX_FOLDER_RE = re.compile(r"^(?P<title>.+?) \((?P<year>\d{4})\)(?P<tags>(?: \{[a-zA-Z]+-[^}]+\})*)$")
+ID_TAG_RE = re.compile(r"\s*\{(?:tmdb|imdb|tvdb)-[^}]*\}", re.I)
+ILLEGAL_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+JUNK_TOKENS = {
+    # Auflösung / Qualität
+    "480p", "480i", "576p", "576i", "720p", "720i", "1080p", "1080i", "2160p", "4k", "uhd",
+    "hd", "fhd", "sd", "hdr", "hdr10", "hdr10+", "hdr10plus", "dv", "dovi", "sdr", "10bit", "8bit",
+    "hq", "lq", "3d", "hsbs", "hou", "sbs",
+    # Quelle
+    "bluray", "blu-ray", "bdrip", "brrip", "bd", "bd25", "bd50", "bdremux", "remux", "dvdrip",
+    "dvd", "dvd5", "dvd9", "dvdr", "dvdscr", "webrip", "web-dl", "webdl", "web", "hdtv", "hdrip",
+    "tvrip", "satrip", "dsr", "pdtv", "cam", "ts", "telesync", "tc", "r5", "scr", "screener",
+    "amzn", "nf", "dsnp", "hmax", "atvp", "pcok", "hulu", "itunes", "maxdome", "sky",
+    # Codecs
+    "x264", "x265", "h264", "h265", "h.264", "h.265", "hevc", "avc", "xvid", "divx", "mpeg2",
+    "vc1", "vc-1", "av1", "vp9",
+    # Audio
+    "aac", "aac2", "ac3", "eac3", "dd", "dd5", "dd51", "dd+", "ddp", "ddp5", "ddp51", "dts",
+    "dts-hd", "dtshd", "dts-ma", "dtsma", "dts-x", "truehd", "atmos", "flac", "mp3", "lpcm",
+    "pcm", "opus", "5.1", "7.1", "2.0", "ma", "dl", "dual", "ml", "md", "ld", "mic", "line",
+    # Sprache
+    "german", "ger", "deutsch", "english", "eng", "multi", "multisubs", "subbed", "dubbed",
+    "french", "spanish", "italian", "vostfr", "ac3d", "dtsd",
+    # Release-Kram
+    "proper", "repack", "rerip", "internal", "readnfo", "nfofix", "limited", "retail", "complete",
+    "custom", "fs", "ws", "fullscreen", "widescreen", "rip", "dubbed", "synced", "untouched",
+    "hybrid", "open", "matte",
+}
+
+EDITION_PATTERNS = [
+    (re.compile(r"\bdirector'?s[\s._-]*cut\b", re.I), "Director's Cut"),
+    (re.compile(r"\bextended[\s._-]*(?:edition|cut|version|fassung)?\b", re.I), "Extended"),
+    (re.compile(r"\bunrated\b", re.I), "Unrated"),
+    (re.compile(r"\buncut\b", re.I), "Uncut"),
+    (re.compile(r"\bfinal[\s._-]*cut\b", re.I), "Final Cut"),
+    (re.compile(r"\btheatrical[\s._-]*(?:cut|edition|version)?\b", re.I), "Theatrical"),
+    (re.compile(r"\bultimate[\s._-]*(?:edition|cut)\b", re.I), "Ultimate"),
+    (re.compile(r"\bspecial[\s._-]*edition\b", re.I), "Special Edition"),
+    (re.compile(r"\bcollector'?s[\s._-]*(?:edition|cut)?\b", re.I), "Collector's Edition"),
+    (re.compile(r"\banniversary[\s._-]*edition\b", re.I), "Anniversary Edition"),
+    (re.compile(r"\bremastered\b", re.I), "Remastered"),
+    (re.compile(r"\bimax\b", re.I), "IMAX"),
+    (re.compile(r"\bcriterion\b", re.I), "Criterion"),
+    (re.compile(r"\bkinofassung\b", re.I), "Kinofassung"),
+]
+
+UNCLEAR_RE = re.compile(
+    r"^(?:vts|video|movie|film|clip|rec|record|recording|track|title|titel|dsc|img|mov|vid|"
+    r"untitled|unbenannt|unknown|unbekannt|new folder|neuer ordner|bdmv|stream|main|output|"
+    r"file|datei|download|dvd|disc|disk)?[\s_-]*\d*(?:[\s_-]+\d+)*$",
+    re.I,
+)
+HEX_RE = re.compile(r"^[0-9a-f]{8,}$", re.I)
+
+SMALL_WORDS = {"a", "an", "the", "of", "and", "or", "in", "on", "at", "to", "for", "der", "die",
+               "das", "und", "oder", "im", "am", "vom", "zum", "zur", "von", "mit", "ein", "eine"}
+
+LANG_CODES = {
+    "de", "deu", "ger", "german", "deutsch", "en", "eng", "english", "fr", "fre", "fra", "french",
+    "es", "spa", "spanish", "it", "ita", "italian", "nl", "dut", "nld", "ja", "jpn", "ru", "rus",
+    "pl", "pol", "tr", "tur", "pt", "por", "sv", "swe", "da", "dan", "no", "nor", "fi", "fin",
+    "zh", "chi", "zho", "ko", "kor", "cs", "cze", "ces", "hu", "hun",
+}
+SUB_FLAGS = {"forced", "sdh", "cc", "hi", "default", "full"}
+
+
+def max_year() -> int:
+    return datetime.date.today().year + 2
+
+
+def split_ext(name: str) -> tuple[str, str]:
+    idx = name.rfind(".")
+    if idx <= 0:
+        return name, ""
+    return name[:idx], name[idx:].lower()
+
+
+def _is_junk_token(tok: str) -> bool:
+    t = tok.lower().strip("()[]{}-_.,")
+    if not t:
+        return False
+    if t in JUNK_TOKENS:
+        return True
+    # x264-GROUP, WEB-DL, DTS-HD.MA …
+    parts = re.split(r"[-.]", t)
+    if len(parts) > 1 and parts[0] in JUNK_TOKENS:
+        return True
+    if re.fullmatch(r"\d{3,4}[pi]", t):
+        return True
+    if re.fullmatch(r"(?:dd|ddp|eac3|ac3|dts|aac)\d(?:[ .]?\d)?", t):
+        return True
+    return False
+
+
+def smart_titlecase(title: str) -> str:
+    words = title.split(" ")
+    out = []
+    for i, w in enumerate(words):
+        if not w:
+            continue
+        lw = w.lower()
+        if i > 0 and lw in SMALL_WORDS:
+            out.append(lw)
+        elif re.fullmatch(r"[ivxlc]+", lw) and len(lw) <= 4 and i > 0:
+            out.append(w.upper())  # römische Ziffern: Rocky II
+        else:
+            out.append(w[:1].upper() + w[1:].lower())
+    return " ".join(out)
+
+
+def sanitize_title(title: str) -> str:
+    """Titel für Datei-/Ordnernamen tauglich machen (auch für SMB/Windows-Clients)."""
+    t = unicodedata.normalize("NFC", title or "")
+    t = t.replace(": ", " - ").replace(":", "-")
+    t = t.replace("/", "-").replace("\\", "-")
+    t = t.replace("?", "").replace("*", "").replace('"', "'")
+    t = t.replace("<", "").replace(">", "").replace("|", "-")
+    t = re.sub(r"[\x00-\x1f]", "", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    t = t.rstrip(". ")
+    return t
+
+
+def parse_name(name: str, is_file: bool = True) -> dict:
+    """Extrahiert Titel, Jahr, Edition, IDs und Teilnummer aus einem Namen."""
+    res = {
+        "title": "", "year": None, "edition": None, "part": None,
+        "tmdb": None, "imdb": None, "tvdb": None, "junk": False, "resolution": None,
+    }
+    stem = name
+    if is_file:
+        s, ext = split_ext(name)
+        if ext in VIDEO_EXT or ext in SUB_EXT or ext in IMAGE_EXT or ext == ".nfo":
+            stem = s
+
+    for m in TAG_RE.finditer(stem):
+        kind, val = m.group(1).lower(), m.group(2).strip()
+        if kind == "edition":
+            res["edition"] = val
+        else:
+            res[kind] = val
+    stem = TAG_RE.sub(" ", stem)
+    for m in ALT_ID_RE.finditer(stem):
+        kind = m.group(1).lower().replace("id", "")
+        res[kind] = m.group(2).strip()
+    stem = ALT_ID_RE.sub(" ", stem)
+    m = IMDB_RE.search(stem)
+    if m:
+        res["imdb"] = res["imdb"] or m.group(1)
+        stem = stem[:m.start()] + " " + stem[m.end():]
+
+    stem = stem.strip()
+    m = PART_RE.search(stem)
+    if m and m.start() > 0:
+        res["part"] = int(m.group(1))
+        stem = stem[:m.start()]
+
+    s = stem
+    if " " not in s.strip():
+        if re.search(r"[._]", s):
+            res["junk"] = True
+        s = re.sub(r"[._]+", " ", s)
+    else:
+        s = s.replace("_", " ")
+    # [2019] -> (2019), restliche [..]-Blöcke entfernen (Gruppen, Webseiten …)
+    s = re.sub(r"\[\s*((?:1[89]|20)\d{2})\s*\]", r"(\1)", s)
+    if re.search(r"\[[^\]]*\]", s):
+        res["junk"] = True
+    s = re.sub(r"\[[^\]]*\]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+
+    rm = re.search(r"\b(2160|1080|720|576|480)[pi]\b|\b4k\b|\buhd\b", s, re.I)
+    if rm:
+        res["resolution"] = {"4k": "2160p", "uhd": "2160p"}.get(rm.group(0).lower(), rm.group(0).lower())
+
+    for pat, ed in EDITION_PATTERNS:
+        em = pat.search(s)
+        if em and em.start() > 0:
+            res["edition"] = res["edition"] or ed
+            s = s[:em.start()] + " " + s[em.end():]
+            s = re.sub(r"\s+", " ", s).strip()
+    if res["edition"]:
+        s = re.sub(r"(?i)\s+(?:edition|cut|version|fassung)\b", " ", s).strip()
+
+    tokens = s.split(" ")
+    # Position der Tokens im String
+    positions, pos = [], 0
+    for tok in tokens:
+        idx = s.find(tok, pos)
+        positions.append(idx)
+        pos = idx + len(tok)
+    junk_idx = None
+    for i, tok in enumerate(tokens):
+        if i > 0 and _is_junk_token(tok):
+            junk_idx = positions[i]
+            res["junk"] = True
+            break
+    limit = junk_idx if junk_idx is not None else len(s)
+
+    year_match = None
+    paren = [m for m in re.finditer(r"\((1[89]\d{2}|20\d{2})\)", s) if m.start() > 0]
+    paren = [m for m in paren if int(m.group(1)) <= max_year()]
+    if paren:
+        year_match = paren[-1]
+        year_val = int(year_match.group(1))
+    else:
+        cands = [m for m in YEAR_RE.finditer(s)
+                 if m.start() > 0 and m.start() < limit and int(m.group(1)) <= max_year()]
+        if not cands:
+            # Jahr direkt hinter Junk (z.B. "Film German 2019 1080p")
+            cands = [m for m in YEAR_RE.finditer(s) if m.start() > 0 and int(m.group(1)) <= max_year()]
+        if cands:
+            year_match = cands[-1]
+            year_val = int(year_match.group(1))
+            res["junk"] = res["junk"] or bool(junk_idx is not None)
+    if year_match is not None:
+        res["year"] = year_val
+        cut = min(year_match.start(), limit)
+        title = s[:cut]
+    else:
+        title = s[:limit]
+
+    title = re.sub(r"[\s(\[{-]+$", "", title)
+    title = re.sub(r"^[\s)\]}-]+", "", title)
+    title = re.sub(r"\(\s*\)", "", title)
+    if year_match is None and junk_idx is None:
+        # "film-GRUPPE" ohne weitere Infos
+        title = re.sub(r"-[A-Za-z0-9]{2,12}$", "", title) if re.search(r"\w-[A-Z0-9]{2,12}$", title) else title
+    title = re.sub(r"\s+", " ", title).strip(" -")
+    letters = re.sub(r"[^A-Za-zÄÖÜäöüß]", "", title)
+    if letters and (letters.islower() or (letters.isupper() and len(letters) > 4)):
+        title = smart_titlecase(title)
+    res["title"] = title
+    return res
+
+
+def is_unclear_title(title: str) -> bool:
+    t = (title or "").strip()
+    if len(t) < 2:
+        return True
+    if re.fullmatch(r"\d{2,4}", t):  # "1917", "300", "2012" sind echte Titel
+        return False
+    if not re.search(r"[A-Za-zÄÖÜäöüß]", t) and not re.fullmatch(r"\d{2,4}", t):
+        return True
+    if HEX_RE.match(t.replace(" ", "")):
+        return True
+    if UNCLEAR_RE.match(t):
+        return True
+    return False
+
+
+def build_folder_name(title: str, year: Optional[int], edition: Optional[str] = None,
+                      id_tag: Optional[str] = None) -> str:
+    name = sanitize_title(title)
+    if year:
+        name += f" ({int(year)})"
+    if id_tag:
+        name += " {" + id_tag + "}"
+    if edition:
+        name += " {edition-" + sanitize_title(edition).replace("{", "").replace("}", "") + "}"
+    return name
+
+
+def build_file_stem(folder_name: str, part: Optional[int] = None) -> str:
+    return folder_name + (f" - pt{part}" if part else "")
+
+
+def strip_id_tags(name: str) -> str:
+    return ID_TAG_RE.sub("", name).strip()
+
+
+def check_folder_name(name: str) -> list[str]:
+    """Liefert Problem-Codes für einen Filmordnernamen (leer = konform)."""
+    problems = []
+    m = PLEX_FOLDER_RE.match(name)
+    if not m:
+        problems.append("folder_format")
+        return problems
+    title = m.group("title")
+    if any(_is_junk_token(t) for t in title.split(" ")[1:]):
+        problems.append("release_junk")
+    if ILLEGAL_CHARS_RE.search(name.replace("{", "").replace("}", "")) or title != title.strip():
+        problems.append("folder_format")
+    year = int(m.group("year"))
+    if year < 1880 or year > max_year():
+        problems.append("folder_format")
+    return problems
+
+
+def check_file_name(file_name: str, folder_name: str) -> list[str]:
+    """Prüft, ob der Dateiname zum (konformen) Ordnernamen passt."""
+    stem, _ = split_ext(file_name)
+    stem = PLEX_PART_RE.sub("", stem)
+    if stem == folder_name or strip_id_tags(stem) == strip_id_tags(folder_name):
+        return []
+    return ["file_mismatch"]
+
+
+def subtitle_suffix(sub_name: str, video_stem: str) -> str:
+    """Ermittelt den Sprach-/Flag-Anteil eines Untertitelnamens, z.B. '.de.forced'."""
+    stem, ext = split_ext(sub_name)
+    if video_stem and stem.lower().startswith(video_stem.lower()):
+        rest = stem[len(video_stem):]
+        if not rest or rest.startswith("."):
+            return rest
+    parts = re.split(r"[._\s-]+", stem)
+    found = []
+    for p in reversed(parts):
+        lp = p.lower()
+        if lp in LANG_CODES or lp in SUB_FLAGS:
+            found.insert(0, lp)
+        else:
+            break
+    return ("." + ".".join(found)) if found else ""
+
+
+def normalize_for_compare(title: str) -> str:
+    t = unicodedata.normalize("NFKD", title or "")
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    t = t.lower().replace("&", " and ").replace("ß", "ss")
+    t = re.sub(r"^(the|der|die|das|a|an|le|la|les|el)\s+", "", t)
+    t = re.sub(r"[^a-z0-9]+", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def similarity(a: str, b: str) -> float:
+    na, nb = normalize_for_compare(a), normalize_for_compare(b)
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    return SequenceMatcher(None, na, nb).ratio()

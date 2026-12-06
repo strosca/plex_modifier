@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plex Modifier</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f0b429'/%3E%3Cpath d='M11 8l12 8-12 8z' fill='%23111'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8"/><path d="M12 9l11 7-11 7z"/></svg></div>
+    <div>
+      <div class="brand-name">Plex Modifier</div>
+      <div class="brand-sub" id="libs">–</div>
+    </div>
+  </div>
+  <nav class="tabs" id="tabs">
+    <button data-view="library" class="active">Bibliothek <span class="count" id="c-library"></span></button>
+    <button data-view="problems">Probleme <span class="count warn" id="c-problems"></span></button>
+    <button data-view="duplicates">Duplikate <span class="count" id="c-duplicates"></span></button>
+    <button data-view="history">Verlauf</button>
+  </nav>
+  <div class="top-actions">
+    <button class="btn ghost" id="btn-scan" title="Bibliothek neu einlesen">
+      <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"/></svg><span>Scannen</span>
+    </button>
+    <button class="btn primary" id="btn-autofix">
+      <svg viewBox="0 0 24 24"><path d="M4 20l9-9M14 4l1.5 3L19 8.5 15.5 10 14 13l-1.5-3L9 8.5 12.5 7z"/></svg><span>Auto-Fix</span>
+    </button>
+    <button class="btn icon ghost" id="btn-settings" title="Einstellungen">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>
+  </div>
+  <div class="progress" id="progress"><div></div></div>
+</header>
+
+<section class="statsbar" id="stats"></section>
+
+<main id="main"></main>
+
+<!-- Detail-Drawer -->
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <div class="drawer-inner" id="drawer-body"></div>
+</aside>
+<div class="scrim" id="scrim"></div>
+
+<!-- Modal -->
+<div class="modal-wrap" id="modal" aria-hidden="true">
+  <div class="modal" id="modal-box"></div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

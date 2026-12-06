@@ -1,0 +1,178 @@
+"""Minimaler TMDB-Client (themoviedb.org) mit persistentem Cache."""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Optional
+
+from .naming import similarity
+
+API = "https://api.themoviedb.org/3"
+IMG = "https://image.tmdb.org/t/p/"
+
+
+class TmdbError(Exception):
+    pass
+
+
+class Tmdb:
+    def __init__(self, data_dir: Path, config) -> None:
+        self.config = config
+        self.cache_path = data_dir / "tmdb_cache.json"
+        self._lock = threading.Lock()
+        self._cache: dict = {}
+        self._dirty = False
+        self._last_call = 0.0
+        if self.cache_path.exists():
+            try:
+                self._cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                self._cache = {}
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.config["tmdb_api_key"])
+
+    @property
+    def lang(self) -> str:
+        return self.config["tmdb_language"] or "de-DE"
+
+    def _request(self, path: str, params: dict) -> dict:
+        key = self.config["tmdb_api_key"]
+        if not key:
+            raise TmdbError("Kein TMDB-API-Key konfiguriert")
+        headers = {"Accept": "application/json", "User-Agent": "plex-modifier/1.0"}
+        params = dict(params)
+        if key.startswith("eyJ"):  # v4 Read Access Token
+            headers["Authorization"] = f"Bearer {key}"
+        else:
+            params["api_key"] = key
+        url = f"{API}{path}?{urllib.parse.urlencode(params)}"
+        # sanftes Rate-Limit
+        wait = 0.03 - (time.time() - self._last_call)
+        if wait > 0:
+            time.sleep(wait)
+        self._last_call = time.time()
+        req = urllib.request.Request(url, headers=headers)
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                if exc.code == 429 and attempt < 2:
+                    time.sleep(2)
+                    continue
+                if exc.code == 401:
+                    raise TmdbError("TMDB-API-Key ungültig (401)") from exc
+                raise TmdbError(f"TMDB-Fehler {exc.code}") from exc
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                if attempt < 2:
+                    time.sleep(1)
+                    continue
+                raise TmdbError(f"TMDB nicht erreichbar: {exc}") from exc
+        raise TmdbError("TMDB nicht erreichbar")
+
+    def _cached(self, key: str, fn):
+        with self._lock:
+            if key in self._cache:
+                return self._cache[key]
+        val = fn()
+        with self._lock:
+            self._cache[key] = val
+            self._dirty = True
+        return val
+
+    def flush(self) -> None:
+        with self._lock:
+            if not self._dirty:
+                return
+            data = json.dumps(self._cache, ensure_ascii=False)
+            self._dirty = False
+        tmp = self.cache_path.with_suffix(".tmp")
+        tmp.write_text(data, encoding="utf-8")
+        os.replace(tmp, self.cache_path)
+
+    @staticmethod
+    def _slim(r: dict) -> dict:
+        date = r.get("release_date") or ""
+        return {
+            "id": r.get("id"),
+            "title": r.get("title") or "",
+            "original_title": r.get("original_title") or "",
+            "original_language": r.get("original_language"),
+            "year": int(date[:4]) if date[:4].isdigit() else None,
+            "overview": (r.get("overview") or "")[:600],
+            "poster": (IMG + "w342" + r["poster_path"]) if r.get("poster_path") else None,
+            "backdrop": (IMG + "w780" + r["backdrop_path"]) if r.get("backdrop_path") else None,
+            "vote": r.get("vote_average"),
+            "popularity": r.get("popularity") or 0,
+        }
+
+    def search(self, query: str, year: Optional[int] = None) -> list[dict]:
+        query = (query or "").strip()
+        if not query:
+            return []
+        key = f"s|{self.lang}|{query.lower()}|{year or ''}"
+
+        def run():
+            params = {"query": query, "language": self.lang, "include_adult": "false"}
+            if year:
+                params["year"] = str(year)
+            data = self._request("/search/movie", params)
+            results = [self._slim(r) for r in data.get("results", [])[:20]]
+            if year and not results:
+                # Jahr evtl. falsch -> ohne Jahr nochmal
+                data = self._request("/search/movie", {"query": query, "language": self.lang,
+                                                       "include_adult": "false"})
+                results = [self._slim(r) for r in data.get("results", [])[:20]]
+            return results
+
+        return self._cached(key, run)
+
+    def details(self, movie_id: int) -> dict:
+        key = f"d|{self.lang}|{movie_id}"
+
+        def run():
+            data = self._request(f"/movie/{int(movie_id)}", {"language": self.lang})
+            slim = self._slim(data)
+            slim["runtime"] = data.get("runtime")
+            slim["imdb_id"] = data.get("imdb_id")
+            slim["genres"] = [g.get("name") for g in data.get("genres", [])]
+            return slim
+
+        return self._cached(key, run)
+
+    def best_match(self, title: str, year: Optional[int], tmdb_id: Optional[str] = None) -> Optional[dict]:
+        """Bester Treffer inkl. Konfidenz (0..1)."""
+        if tmdb_id and str(tmdb_id).isdigit():
+            try:
+                d = dict(self.details(int(tmdb_id)))
+                d["confidence"] = 1.0
+                return d
+            except TmdbError:
+                pass
+        if not title:
+            return None
+        results = self.search(title, year)
+        best, best_score = None, 0.0
+        for r in results[:10]:
+            sim = max(similarity(title, r["title"]), similarity(title, r["original_title"]))
+            if year and r["year"]:
+                diff = abs(year - r["year"])
+                sim -= 0.0 if diff == 0 else (0.08 if diff == 1 else 0.4)
+            elif not year:
+                sim -= 0.12
+            sim += min(r["popularity"], 100) / 5000  # minimaler Tiebreaker
+            if sim > best_score:
+                best, best_score = r, sim
+        if not best:
+            return None
+        out = dict(best)
+        out["confidence"] = round(max(0.0, min(1.0, best_score)), 3)
+        return out

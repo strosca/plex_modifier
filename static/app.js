@@ -1,0 +1,882 @@
+"use strict";
+
+/* ================================================================== Helfer */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  let data = {};
+  try { data = await r.json(); } catch (_) { /* leer */ }
+  if (!r.ok) throw new Error(data.error || `${r.status} ${r.statusText}`);
+  return data;
+}
+
+const fmtSize = (b) => {
+  if (!b) return "–";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return `${b.toFixed(i >= 3 ? (b < 10 ? 2 : 1) : 0)} ${u[i]}`;
+};
+const fmtDur = (s) => {
+  if (!s) return "";
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return h ? `${h} h ${String(m).padStart(2, "0")} min` : `${m} min`;
+};
+const fmtDate = (t) => new Date(t * 1000).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" });
+const hue = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+const I = {
+  warn: '<svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/></svg>',
+  err: '<svg viewBox="0 0 24 24"><path d="M12 7v6M12 17h.01"/></svg>',
+  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
+  grid: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+  list: '<svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>',
+  close: '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>',
+  wand: '<svg viewBox="0 0 24 24"><path d="M4 20l9-9M14 4l1.5 3L19 8.5 15.5 10 14 13l-1.5-3L9 8.5 12.5 7z"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>',
+  undo: '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>',
+  ext: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>',
+  film: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4"/></svg>',
+};
+
+const ISSUE_LABEL = {
+  loose_file: "Kein eigener Ordner", shared_folder: "Mehrere Filme im Ordner", folder_format: "Ordnername",
+  no_year: "Jahr fehlt", unclear: "Titel unklar", release_junk: "Release-Tags", file_mismatch: "Dateiname",
+  sub_mismatch: "Untertitel", duplicate: "Duplikat", nested: "Verschachtelt", junk_files: "Junk-Dateien",
+  versions: "Mehrere Versionen", id_mismatch: "ID passt nicht",
+};
+const ISSUE_SEV = {
+  loose_file: "error", shared_folder: "error", folder_format: "error", no_year: "error", unclear: "error",
+  release_junk: "warn", file_mismatch: "warn", sub_mismatch: "warn", duplicate: "warn", id_mismatch: "warn",
+  nested: "info", junk_files: "info", versions: "info",
+};
+const STATUS_RANK = { error: 0, warn: 1, info: 2, ok: 3 };
+const RES_RANK = { "2160p": 5, "1080p": 4, "720p": 3, "576p": 2, SD: 1 };
+
+/* ================================================================== State */
+const S = {
+  view: (location.hash || "#library").slice(1),
+  items: [], byId: {}, stats: {}, dups: [], empty: [], caps: {}, status: {},
+  version: -1, q: "", filter: "all", pfilter: "all",
+  sort: localStorage.getItem("pm.sort") || "title",
+  layout: localStorage.getItem("pm.layout") || "grid",
+  drawerId: null,
+};
+if (!["library", "problems", "duplicates", "history"].includes(S.view)) S.view = "library";
+
+
+async function loadState() {
+  const d = await api("/api/state");
+  S.items = d.items; S.byId = Object.fromEntries(d.items.map((i) => [i.id, i]));
+  S.stats = d.stats; S.dups = d.duplicates; S.empty = d.empty_dirs; S.caps = d.capabilities;
+  S.status = d.status; S.version = d.version;
+  render();
+}
+
+async function poll() {
+  try {
+    const d = await api("/api/status");
+    S.status = d.status;
+    renderProgress();
+    if (d.version !== S.version) {
+      const keepScroll = window.scrollY;
+      await loadState();
+      window.scrollTo(0, keepScroll);
+    }
+  } catch (_) { /* Server kurz weg */ }
+}
+
+/* ================================================================== Rendering */
+function render() {
+  $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
+  $("#libs").textContent = (S.stats.libraries || []).join("  ·  ") || "Keine Bibliothek gefunden";
+  $("#c-library").textContent = S.stats.movies ?? "";
+  $("#c-problems").textContent = S.stats.needs_fix || "";
+  $("#c-duplicates").textContent = S.stats.duplicates || "";
+  renderStats();
+  renderProgress();
+  const main = $("#main");
+  if (S.view === "library") renderLibrary(main);
+  else if (S.view === "problems") renderProblems(main);
+  else if (S.view === "duplicates") renderDuplicates(main);
+  else if (S.view === "history") renderHistory(main);
+}
+
+function renderProgress() {
+  const busy = S.status.scanning || S.status.enriching;
+  $("#progress").classList.toggle("on", !!busy);
+  const btn = $("#btn-scan span");
+  if (btn) btn.textContent = S.status.scanning ? "Scanne …" : S.status.enriching ? "TMDB …" : "Scannen";
+  if (S.status.error && S.status.error !== S._lastErr) { S._lastErr = S.status.error; toast(S.status.error, "err"); }
+}
+
+function renderStats() {
+  const st = S.stats;
+  const okPct = st.movies ? Math.round((st.ok / st.movies) * 100) : 0;
+  $("#stats").innerHTML = `
+    <div class="stat"><div class="v">${st.movies ?? "–"}</div><div class="l">Filme</div></div>
+    <div class="stat"><div class="v">${fmtSize(st.size)}</div><div class="l">Gesamtgröße</div></div>
+    <div class="stat ok clickable" data-go="library" data-filter="ok"><div class="v">${okPct}%</div><div class="l">Plex-konform</div><div class="bar" style="width:${okPct}%"></div></div>
+    <div class="stat err clickable" data-go="problems" data-pf="error"><div class="v">${st.errors ?? 0}</div><div class="l">Fehler</div></div>
+    <div class="stat warn clickable" data-go="problems" data-pf="warn"><div class="v">${st.warnings ?? 0}</div><div class="l">Warnungen</div></div>
+    <div class="stat clickable" data-go="duplicates"><div class="v">${st.duplicates ?? 0}</div><div class="l">Duplikat-Gruppen</div></div>`;
+  $$("#stats .clickable").forEach((el) => el.onclick = () => {
+    if (el.dataset.filter) S.filter = el.dataset.filter;
+    if (el.dataset.pf) S.pfilter = el.dataset.pf;
+    go(el.dataset.go);
+  });
+}
+
+function go(view) { S.view = view; location.hash = view; render(); window.scrollTo(0, 0); }
+
+function posterHTML(it, cls = "poster", withBadges = false) {
+  const title = it.title || it.parsed_title || it.primary;
+  let img = "";
+  if (it.local_poster) img = `/api/poster/${it.id}`;
+  else if (it.poster) img = it.poster;
+  const badge = withBadges && (it.status === "error" || it.status === "warn")
+    ? `<div class="badge-status ${it.status}" title="${esc(it.issues.map((c) => ISSUE_LABEL[c]).join(", "))}">${it.status === "error" ? I.err : I.warn}</div>` : "";
+  const res = withBadges && it.resolution ? `<div class="res ${it.resolution === "2160p" ? "uhd" : ""}">${it.resolution === "2160p" ? "4K" : esc(it.resolution)}</div>` : "";
+  return `<div class="${cls}" style="--h:${hue(title)}">
+    <div class="ph" style="--h:${hue(title)}">${esc(title)}${it.year ? `<small>${it.year}</small>` : ""}</div>
+    ${img ? `<img loading="lazy" src="${esc(img)}" alt="" onload="this.classList.add('loaded')" onerror="this.remove()">` : ""}
+    ${badge}${res}</div>`;
+}
+
+function issueTags(codes, onlySevere = false) {
+  return codes.filter((c) => !onlySevere || ISSUE_SEV[c] !== "info")
+    .map((c) => `<span class="tag ${ISSUE_SEV[c] || ""}">${esc(ISSUE_LABEL[c] || c)}</span>`).join("");
+}
+
+/* ---------------- Bibliothek */
+function filteredItems() {
+  const q = S.q.trim().toLowerCase();
+  let list = S.items.filter((it) => {
+    if (q && !`${it.title} ${it.parsed_title} ${it.year} ${it.dir} ${it.primary}`.toLowerCase().includes(q)) return false;
+    switch (S.filter) {
+      case "problems": return it.needs_fix;
+      case "ok": return !it.needs_fix;
+      case "uhd": return it.resolution === "2160p";
+      case "dup": return it.issues.includes("duplicate");
+      default: return true;
+    }
+  });
+  const by = {
+    title: (a, b) => (a.title || "").localeCompare(b.title || "", "de", { sensitivity: "base" }),
+    year: (a, b) => (b.year || 0) - (a.year || 0),
+    size: (a, b) => b.size - a.size,
+    added: (a, b) => b.added - a.added,
+    status: (a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status],
+    resolution: (a, b) => (RES_RANK[b.resolution] || 0) - (RES_RANK[a.resolution] || 0),
+  }[S.sort] || (() => 0);
+  return list.sort((a, b) => by(a, b) || (a.title || "").localeCompare(b.title || "", "de"));
+}
+
+function libraryToolbar() {
+  const chips = [["all", "Alle"], ["problems", "Mit Problemen"], ["ok", "Konform"], ["uhd", "4K"], ["dup", "Duplikate"]];
+  return `<div class="toolbar">
+    <div class="search">${I.search}<input id="q" placeholder="Filme durchsuchen …  ( / )" value="${esc(S.q)}"></div>
+    <div class="chips">${chips.map(([k, l]) => `<button class="chip ${S.filter === k ? "active" : ""}" data-f="${k}">${l}</button>`).join("")}</div>
+    <div class="spacer"></div>
+    <select id="sort">
+      ${[["title", "Titel A–Z"], ["year", "Jahr (neueste)"], ["added", "Zuletzt hinzugefügt"], ["size", "Größe"], ["resolution", "Auflösung"], ["status", "Status"]]
+        .map(([k, l]) => `<option value="${k}" ${S.sort === k ? "selected" : ""}>${l}</option>`).join("")}
+    </select>
+    <div class="seg">
+      <button data-l="grid" class="${S.layout === "grid" ? "active" : ""}" title="Poster">${I.grid}</button>
+      <button data-l="table" class="${S.layout === "table" ? "active" : ""}" title="Liste">${I.list}</button>
+    </div>
+  </div>`;
+}
+
+function renderLibrary(main) {
+  if (!main.querySelector("#lib-results")) {
+    main.innerHTML = libraryToolbar() + `<div id="lib-results"></div>`;
+    const q = $("#q", main);
+    q.oninput = debounce(() => { S.q = q.value; renderLibraryResults(); }, 120);
+    $$(".chip", main).forEach((c) => c.onclick = () => { S.filter = c.dataset.f; main.innerHTML = ""; renderLibrary(main); });
+    $("#sort", main).onchange = (e) => { S.sort = e.target.value; localStorage.setItem("pm.sort", S.sort); renderLibraryResults(); };
+    $$(".seg button", main).forEach((b) => b.onclick = () => {
+      S.layout = b.dataset.l; localStorage.setItem("pm.layout", S.layout); main.innerHTML = ""; renderLibrary(main);
+    });
+  }
+  renderLibraryResults();
+}
+
+function renderLibraryResults() {
+  const box = $("#lib-results");
+  if (!box) return;
+  const list = filteredItems();
+  if (!S.items.length) {
+    box.innerHTML = S.status.scanning
+      ? `<div class="empty-state"><div class="big">🎞️</div><h3>Bibliothek wird eingelesen …</h3><p>Einen Moment.</p></div>`
+      : `<div class="empty-state"><div class="big">📂</div><h3>Keine Filme gefunden</h3><p>Prüfe den Bibliothekspfad in den <a href="#" onclick="openSettings();return false">Einstellungen</a>.</p></div>`;
+    return;
+  }
+  if (!list.length) { box.innerHTML = `<div class="empty-state"><h3>Keine Treffer</h3><p>Filter oder Suche anpassen.</p></div>`; return; }
+  if (S.layout === "grid") {
+    box.innerHTML = `<div class="grid">${list.map((it) => `
+      <div class="card" data-id="${it.id}">
+        ${posterHTML(it, "poster", true)}
+        <div class="t" title="${esc(it.title)}">${esc(it.title || it.primary)}</div>
+        <div class="s"><span>${it.year || "–"}</span><span>·</span><span>${fmtSize(it.size)}</span>${it.edition ? `<span>·</span><span>${esc(it.edition)}</span>` : ""}</div>
+      </div>`).join("")}</div>`;
+  } else {
+    box.innerHTML = `<div class="table-wrap"><table>
+      <thead><tr><th></th><th>Titel</th><th>Jahr</th><th>Auflösung</th><th>Laufzeit</th><th>Größe</th><th>Pfad</th><th>Probleme</th></tr></thead>
+      <tbody>${list.map((it) => `<tr data-id="${it.id}">
+        <td><span class="sdot ${it.status}"></span></td>
+        <td><b>${esc(it.title || it.primary)}</b>${it.edition ? ` <span class="dim">· ${esc(it.edition)}</span>` : ""}</td>
+        <td>${it.year || '<span class="dim">–</span>'}</td>
+        <td>${esc(it.resolution || "")}${it.hdr ? ' <span class="tag">HDR</span>' : ""}</td>
+        <td class="dim">${fmtDur(it.duration)}</td>
+        <td>${fmtSize(it.size)}</td>
+        <td class="path" title="${esc(it.dir ? it.dir + "/" + it.primary : it.primary)}">${esc(it.dir ? it.dir + "/" + it.primary : it.primary)}</td>
+        <td><div class="tags">${issueTags(it.issues, true)}</div></td></tr>`).join("")}</tbody></table></div>`;
+  }
+  $$("[data-id]", box).forEach((el) => el.onclick = () => openDetail(el.dataset.id));
+}
+
+/* ---------------- Probleme */
+function renderProblems(main) {
+  const fix = S.items.filter((i) => i.needs_fix);
+  const shown = fix.filter((i) => S.pfilter === "all" || (S.pfilter === "unclear" ? !i.suggestion : i.status === S.pfilter))
+    .sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || (a.title || "").localeCompare(b.title || "", "de"));
+  const info = S.items.filter((i) => !i.needs_fix && i.status === "info");
+  const ready = fix.filter((i) => i.suggestion && i.suggestion.auto_ok && !i.suggestion.conflict).length;
+  const chips = [["all", `Alle (${fix.length})`], ["error", "Fehler"], ["warn", "Warnungen"], ["unclear", `Unklar (${fix.filter((i) => !i.suggestion).length})`]];
+
+  let html = `<div class="toolbar">
+    <div class="chips">${chips.map(([k, l]) => `<button class="chip ${S.pfilter === k ? "active" : ""}" data-pf="${k}">${l}</button>`).join("")}</div>
+    <div class="spacer"></div>
+    ${ready ? `<button class="btn primary" id="pf-auto">${I.wand}<span>${ready} automatisch korrigieren …</span></button>` : ""}
+  </div>`;
+
+  if (!fix.length) {
+    html += `<div class="empty-state"><div class="big">✨</div><h3>Alles Plex-konform</h3><p>Keine Benennungsprobleme gefunden.</p></div>`;
+  } else {
+    html += `<div class="plist">${shown.map(problemRow).join("") || '<div class="empty-state">Nichts in dieser Kategorie.</div>'}</div>`;
+  }
+
+  if (S.empty.length) {
+    html += `<div class="section-h"><h2>Leere Ordner</h2><span class="count">${S.empty.length}</span><div class="spacer"></div>
+      <button class="btn small danger" id="empty-trash">${I.trash} Ausgewählte in Papierkorb</button></div>
+      <div class="table-wrap"><table class="af-table"><tbody>${S.empty.map((e) => `<tr>
+        <td class="cb"><input type="checkbox" class="ecb" value="${e.id}" checked></td>
+        <td class="mono">${esc(e.rel)}</td><td class="dim">${e.files} Datei(en)${e.has_extras ? " · Extras-Ordner" : ""}</td><td class="dim">${fmtSize(e.size)}</td></tr>`).join("")}
+      </tbody></table></div>`;
+  }
+  if (info.length) {
+    html += `<div class="section-h"><h2>Hinweise</h2><span class="count">${info.length}</span><span class="muted">Plex kommt damit klar – optional aufräumen.</span></div>
+      <div class="plist">${info.map(problemRow).join("")}</div>`;
+  }
+  main.innerHTML = html;
+  $$("[data-pf]", main).forEach((c) => c.onclick = () => { S.pfilter = c.dataset.pf; renderProblems(main); });
+  const af = $("#pf-auto", main); if (af) af.onclick = openAutofix;
+  const et = $("#empty-trash", main);
+  if (et) et.onclick = async () => {
+    const ids = $$(".ecb:checked", main).map((c) => c.value);
+    if (!ids.length) return;
+    try {
+      const r = await api("/api/trash-empty-dirs", { ids });
+      toast(`${r.count} leere Ordner in den Papierkorb verschoben`, "ok");
+      await loadState();
+    } catch (e) { toast(e.message, "err"); }
+  };
+  $$(".prow", main).forEach((row) => {
+    const id = row.dataset.id;
+    row.querySelector(".p-open").onclick = () => openDetail(id);
+    row.querySelector(".p-edit").onclick = () => openIdentify(id);
+    const q = row.querySelector(".p-quick");
+    if (q) q.onclick = () => quickApply(id, q);
+  });
+}
+
+function problemRow(it) {
+  const cur = it.dir ? `${it.dir}/${it.primary}` : it.primary;
+  const s = it.suggestion;
+  return `<div class="prow" data-id="${it.id}">
+    ${posterHTML(it, "mini-poster")}
+    <div style="min-width:0">
+      <div class="title"><a href="#" class="p-open" onclick="return false" style="color:inherit;text-decoration:none">${esc(it.title || it.primary)}</a>
+        ${it.year ? `<span class="dim">${it.year}</span>` : ""}<div class="tags">${issueTags(it.issues)}</div></div>
+      <div class="rename"><span class="from">${esc(cur)}</span>
+        ${s && s.conflict ? `<span class="note warn">„${esc(s.folder)}“ existiert bereits – vermutlich ein Duplikat. <a href="#duplicates">Duplikate prüfen</a></span>`
+          : s ? `<span class="to">${esc(s.folder)}/</span>` : `<span class="note">Kein sicherer Vorschlag – bitte identifizieren.</span>`}</div>
+    </div>
+    <div class="acts">
+      ${s && !s.conflict && it.needs_fix ? `<button class="btn small p-quick" title="${s.source === "tmdb" ? `TMDB-Treffer (${Math.round(s.confidence * 100)} %)` : "Aus dem Dateinamen abgeleitet"}">${I.check} Übernehmen</button>` : ""}
+      <button class="btn small ${s ? "ghost" : "primary"} p-edit">${I.edit} ${s ? "Anpassen" : "Identifizieren"}</button>
+    </div></div>`;
+}
+
+async function quickApply(id, btn) {
+  const it = S.byId[id];
+  const s = it && it.suggestion;
+  if (!s) return;
+  btn.disabled = true;
+  try {
+    const r = await api("/api/apply", { id, title: s.title, year: s.year, edition: s.edition, tmdb_id: s.tmdb_id, imdb_id: s.imdb_id, trash_junk: false });
+    if (r.errors && r.errors.length) toast(r.errors.join(" · "), "err");
+    else toast(`Umbenannt in „${s.folder}“`, "ok", r.batch ? { label: "Rückgängig", fn: () => undo(r.batch) } : null);
+    await loadState();
+  } catch (e) { toast(e.message, "err"); btn.disabled = false; }
+}
+
+/* ---------------- Duplikate */
+function renderDuplicates(main) {
+  if (!S.dups.length) {
+    main.innerHTML = `<div class="empty-state"><div class="big">🎯</div><h3>Keine Duplikate</h3><p>Jeder Film ist nur einmal vorhanden.${S.caps.tmdb ? "" : "<br>Tipp: Mit TMDB-Key werden auch unterschiedlich benannte Duplikate erkannt."}</p></div>`;
+    return;
+  }
+  main.innerHTML = `<p class="muted" style="margin:16px 0">Gleicher Film (gleicher TMDB-Treffer bzw. Titel + Jahr + Edition) oder identische Dateigröße. Die vermutlich beste Version ist grün markiert.</p>` +
+    S.dups.map((g) => {
+      const its = g.items.map((id) => S.byId[id]).filter(Boolean);
+      if (!its.length) return "";
+      const best = [...its].sort((a, b) => (RES_RANK[b.resolution] || 0) - (RES_RANK[a.resolution] || 0) || b.size - a.size)[0];
+      return `<div class="dgroup"><h3>${esc(its[0].title)} ${its[0].year ? `<span class="dim">(${its[0].year})</span>` : ""}
+        <span class="tag ${g.kind === "size" ? "warn" : ""}">${g.kind === "size" ? "identische Dateigröße" : `${its.length} Kopien`}</span></h3>
+        <div class="dcols">${its.map((it) => `<div class="dcol ${it === best ? "best" : ""}" data-id="${it.id}">
+          ${posterHTML(it, "mini-poster")}
+          <div style="min-width:0">
+            <div style="font-weight:650">${esc(it.title)} ${it === best ? '<span class="tag ok">beste</span>' : ""}</div>
+            <dl class="kv"><dt>Pfad</dt><dd class="mono">${esc(it.dir || "(Bibliothekswurzel)")}/${esc(it.primary)}</dd>
+              <dt>Größe</dt><dd>${fmtSize(it.size)}</dd>
+              <dt>Auflösung</dt><dd>${esc(it.resolution || "?")}${it.hdr ? " · HDR" : ""}</dd>
+              ${it.duration ? `<dt>Laufzeit</dt><dd>${fmtDur(it.duration)}</dd>` : ""}
+              ${it.edition ? `<dt>Edition</dt><dd>${esc(it.edition)}</dd>` : ""}
+              <dt>Dateien</dt><dd>${it.files}</dd></dl>
+            <div style="display:flex;gap:6px"><button class="btn small d-open">Details</button>
+              <button class="btn small danger d-trash">${I.trash} Papierkorb</button></div>
+          </div></div>`).join("")}</div></div>`;
+    }).join("");
+  $$(".dcol", main).forEach((el) => {
+    el.querySelector(".d-open").onclick = () => openDetail(el.dataset.id);
+    el.querySelector(".d-trash").onclick = () => trashItem(el.dataset.id);
+  });
+}
+
+async function trashItem(id) {
+  const it = S.byId[id];
+  if (!confirm(`„${it.title}“ (${it.dir || it.primary}, ${fmtSize(it.size)}) in den Papierkorb verschieben?\n\nDer Papierkorb liegt in der Bibliothek (.plexmod-trash) und wird von Plex ignoriert. Rückgängig machen ist möglich.`)) return;
+  try {
+    const r = await api("/api/trash-item", { id });
+    toast("In den Papierkorb verschoben", "ok", r.batch ? { label: "Rückgängig", fn: () => undo(r.batch) } : null);
+    closeDrawer();
+    await loadState();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+/* ---------------- Verlauf */
+async function renderHistory(main) {
+  main.innerHTML = `<div class="empty-state">Lade …</div>`;
+  let hist, trash;
+  try { [hist, trash] = await Promise.all([api("/api/history"), api("/api/trash")]); } catch (e) { main.innerHTML = `<div class="alert err">${esc(e.message)}</div>`; return; }
+  const tsize = trash.trash.reduce((a, t) => a + t.size, 0);
+  const tfiles = trash.trash.reduce((a, t) => a + t.files, 0);
+  let html = `<div class="section-h"><h2>Papierkorb</h2><span class="muted">${tfiles} Datei(en) · ${fmtSize(tsize)}</span><div class="spacer"></div>
+    ${S.caps.plex ? `<button class="btn small" id="plex-refresh">Plex aktualisieren</button>` : ""}
+    <button class="btn small danger" id="trash-empty" ${tfiles ? "" : "disabled"}>${I.trash} Endgültig leeren</button></div>`;
+  html += `<div class="section-h"><h2>Änderungsverlauf</h2></div>`;
+  if (!hist.history.length) html += `<div class="empty-state"><h3>Noch keine Änderungen</h3></div>`;
+  html += `<div class="plist">${hist.history.map((b) => `<div class="dgroup" style="margin:0">
+    <div style="display:flex;gap:12px;align-items:center">
+      <div><div style="font-weight:650">${esc(b.label)}</div><div class="dim" style="font-size:12px">${fmtDate(b.time)} · ${b.ops.length} Aktion(en)${b.errors.length ? ` · <span style="color:var(--err)">${b.errors.length} Fehler</span>` : ""}</div></div>
+      <div class="spacer"></div>
+      ${b.undone ? '<span class="tag">rückgängig gemacht</span>' : b.ops.length ? `<button class="btn small" data-undo="${b.id}">${I.undo} Rückgängig</button>` : ""}
+      <button class="btn small ghost" data-toggle>Details</button>
+    </div>
+    <div class="plan" style="display:none">${b.ops.map(opHTML).join("")}${b.errors.map((e) => `<div class="alert err">${esc(e)}</div>`).join("")}</div>
+  </div>`).join("")}</div>`;
+  main.innerHTML = html;
+  $$("[data-toggle]", main).forEach((b) => b.onclick = () => { const p = b.closest(".dgroup").querySelector(".plan"); p.style.display = p.style.display === "none" ? "" : "none"; });
+  $$("[data-undo]", main).forEach((b) => b.onclick = async () => { b.disabled = true; await undo(b.dataset.undo); renderHistory(main); });
+  const te = $("#trash-empty", main);
+  if (te) te.onclick = async () => {
+    const v = prompt(`Papierkorb (${fmtSize(tsize)}) endgültig löschen? Das kann NICHT rückgängig gemacht werden.\n\nZum Bestätigen LEEREN eingeben:`);
+    if (v !== "LEEREN") return;
+    try { const r = await api("/api/trash/empty", { confirm: "LEEREN" }); toast(`${fmtSize(r.freed)} freigegeben`, "ok"); renderHistory(main); } catch (e) { toast(e.message, "err"); }
+  };
+  const pr = $("#plex-refresh", main);
+  if (pr) pr.onclick = plexRefresh;
+}
+
+function opHTML(o) {
+  const rel = (p) => p ? p.replace(/\\/g, "/") : "";
+  const short = (p) => { const parts = rel(p).split("/"); return parts.slice(-2).join("/"); };
+  const label = { move: "verschieben", mkdir: "neu", trash: "papierkorb", rmdir: "entfernt", rmdir_if_empty: "aufräumen" }[o.op] || o.op;
+  if (o.op === "move") return `<div class="op"><span class="k move">${label}</span><div><div class="from">${esc(o.src_rel || short(o.src))}</div><div class="to">${esc(o.dst_rel || short(o.dst))}</div></div></div>`;
+  if (o.op === "trash") return `<div class="op"><span class="k trash">${label}</span><div class="from">${esc(o.src_rel || short(o.src))}</div></div>`;
+  if (o.op === "rmdir_if_empty") return `<div class="op"><span class="k rmdir_if_empty">${label}</span><div class="dim">${esc(o.path_rel || short(o.path))} (falls leer)</div></div>`;
+  return `<div class="op"><span class="k ${o.op}">${label}</span><div class="to">${esc(o.path_rel || short(o.path))}</div></div>`;
+}
+
+async function undo(batch) {
+  try {
+    const r = await api("/api/undo", { batch });
+    if (r.errors && r.errors.length) toast("Teilweise rückgängig: " + r.errors.join(" · "), "err");
+    else toast("Rückgängig gemacht", "ok");
+    await loadState();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function plexRefresh() {
+  try { const r = await api("/api/plex/refresh", {}); toast(`Plex-Scan gestartet: ${r.sections.join(", ")}`, "ok"); } catch (e) { toast(e.message, "err"); }
+}
+
+/* ================================================================== Detail-Drawer */
+async function openDetail(id) {
+  S.drawerId = id;
+  $("#drawer-body").innerHTML = `<div class="d-hero"><div class="mini-poster shimmer"></div></div>`;
+  $("#drawer").classList.add("on"); $("#scrim").classList.add("on");
+  let d;
+  try { d = await api(`/api/item/${id}`); } catch (e) { $("#drawer-body").innerHTML = `<div class="d-body"><div class="alert err">${esc(e.message)}</div></div>`; return; }
+  const m = d.match || {};
+  const s = d.suggestion;
+  const files = [];
+  const icon = (k) => `<span class="k">${k}</span>`;
+  files.push(`<div>${icon("📁")}<b>${esc(d.dir || "(Bibliothekswurzel)")}</b></div>`);
+  d.file_list.forEach((f) => files.push(`<div>${icon("🎬")}${esc(f.name)}<span class="sz">${fmtSize(f.size)}</span></div>`));
+  d.subs.forEach((n) => files.push(`<div>${icon("💬")}${esc(n)}</div>`));
+  [...d.images, ...d.folder_files].forEach((n) => files.push(`<div>${icon("🖼")}<span class="dim">${esc(n)}</span></div>`));
+  d.nfos.forEach((n) => files.push(`<div>${icon("📄")}<span class="dim">${esc(n)}</span></div>`));
+  d.extras_dirs.forEach((n) => files.push(`<div>${icon("📁")}<span class="dim">${esc(n)}/ (Extras)</span></div>`));
+  d.junk.forEach((n) => files.push(`<div>${icon("🗑")}<span style="color:var(--err)">${esc(n)}</span></div>`));
+
+  const tech = d.file_list.filter((f) => f.media && !f.media.error).map((f) => {
+    const md = f.media;
+    const audio = (md.audio || []).map((a) => `${a.lang || "?"} ${a.codec || ""}${a.ch ? " " + a.ch + "ch" : ""}`).join(", ");
+    return `<dl class="kv">${d.file_list.length > 1 ? `<dt>Datei</dt><dd class="mono">${esc(f.name)}</dd>` : ""}
+      <dt>Video</dt><dd>${md.width || "?"}×${md.height || "?"} · ${esc(md.vcodec || "?")}${md.hdr ? " · HDR" : ""}</dd>
+      <dt>Laufzeit</dt><dd>${fmtDur(md.duration)}</dd>
+      ${md.bitrate ? `<dt>Bitrate</dt><dd>${(md.bitrate / 1e6).toFixed(1)} Mbit/s</dd>` : ""}
+      ${audio ? `<dt>Audio</dt><dd>${esc(audio)}</dd>` : ""}
+      ${md.subs && md.subs.length ? `<dt>Untertitel</dt><dd>${esc(md.subs.join(", "))}</dd>` : ""}
+      ${md.title ? `<dt>Eingebetteter Titel</dt><dd>${esc(md.title)}</dd>` : ""}</dl>`;
+  }).join("");
+
+  $("#drawer-body").innerHTML = `
+    <div class="d-hero">
+      ${m.backdrop ? `<div class="bg" style="background-image:url('${esc(m.backdrop)}')"></div>` : ""}
+      <button class="btn icon ghost d-close" id="d-close">${I.close}</button>
+      ${posterHTML(d, "mini-poster")}
+      <div class="info">
+        <h2>${esc(d.title || d.primary)}</h2>
+        <div class="muted">${[d.year, d.edition, fmtDur(d.duration), d.resolution, fmtSize(d.size)].filter(Boolean).map(esc).join("  ·  ")}</div>
+        ${m.id ? `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${m.vote ? `<span class="tag">★ ${Number(m.vote).toFixed(1)}</span>` : ""}
+          <a class="tag" href="https://www.themoviedb.org/movie/${m.id}" target="_blank" rel="noopener">TMDB ${I.ext}</a>
+          ${m.original_title && m.original_title !== m.title ? `<span class="tag">${esc(m.original_title)}</span>` : ""}</div>` : ""}
+      </div>
+    </div>
+    <div class="d-body">
+      ${m.overview ? `<p class="overview">${esc(m.overview)}</p>` : ""}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+        ${s && !s.conflict && d.needs_fix ? `<button class="btn primary" id="d-quick">${I.check} Vorschlag übernehmen</button>` : ""}
+        <button class="btn ${s && !s.conflict && d.needs_fix ? "" : "primary"}" id="d-ident">${I.edit} Identifizieren &amp; umbenennen</button>
+        <button class="btn danger" id="d-trash">${I.trash}</button>
+      </div>
+      ${s && s.conflict ? `<div class="alert warn">${esc(s.conflict)} (${esc(s.folder)})</div>` : ""}
+      ${s && !s.conflict && d.needs_fix ? `<div class="d-sec"><h4>Vorschlag</h4><div class="preview-name"><span class="lbl">${s.source === "tmdb" ? `TMDB-Treffer · ${Math.round(s.confidence * 100)} % sicher` : "aus dem Namen abgeleitet"}</span>${esc(s.folder)}/</div></div>` : ""}
+      <div class="d-sec"><h4>Status</h4>
+        ${d.issues_full.length ? d.issues_full.map((i) => `<div class="issue"><span class="sdot ${i.severity === "info" ? "ok" : i.severity}"></span><div>${esc(i.text)}</div></div>`).join("")
+          : `<div class="issue"><span class="sdot ok"></span><div>Plex-konform benannt.</div></div>`}
+      </div>
+      <div class="d-sec"><h4>Dateien</h4><div class="filelist">${files.join("")}</div><div class="dim mono" style="margin-top:6px;font-size:11px;overflow-wrap:anywhere">${esc(d.dir_abs)}</div></div>
+      ${tech ? `<div class="d-sec"><h4>Technik</h4>${tech}</div>` : ""}
+      ${d.duplicates.length ? `<div class="d-sec"><h4>Weitere Kopien</h4>${d.duplicates.map((x) => `<div class="issue" style="cursor:pointer" data-dup="${x.id}"><span class="sdot warn"></span><div><b>${esc(x.title)}</b> <span class="dim">· ${fmtSize(x.size)} · ${esc(x.resolution || "")}</span><div class="mono dim">${esc(x.dir || x.primary)}</div></div></div>`).join("")}</div>` : ""}
+    </div>`;
+  $("#d-close").onclick = closeDrawer;
+  $("#d-ident").onclick = () => openIdentify(id);
+  $("#d-trash").onclick = () => trashItem(id);
+  const q = $("#d-quick");
+  if (q) q.onclick = async () => { await quickApply(id, q); closeDrawer(); };
+  $$("[data-dup]").forEach((el) => el.onclick = () => openDetail(el.dataset.dup));
+}
+
+function closeDrawer() { S.drawerId = null; $("#drawer").classList.remove("on"); $("#scrim").classList.remove("on"); }
+
+/* ================================================================== Modal */
+function openModal(html, narrow = false) {
+  const box = $("#modal-box");
+  box.className = "modal" + (narrow ? " narrow" : "");
+  box.innerHTML = html;
+  $("#modal").classList.add("on");
+  $$("[data-close]", box).forEach((b) => b.onclick = closeModal);
+}
+function closeModal() { $("#modal").classList.remove("on"); ID = null; }
+$("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
+
+/* ---------------- Identifizieren & umbenennen */
+let ID = null;
+
+async function openIdentify(id) {
+  closeDrawer();
+  let d;
+  try { d = await api(`/api/item/${id}`); } catch (e) { toast(e.message, "err"); return; }
+  const s = d.suggestion || {};
+  const m = d.match || {};
+  const p = d.parsed || {};
+  ID = {
+    d, sel: m.id ? m : null, results: [],
+    title: s.title || p.title || "", year: s.year || p.year || "", edition: s.edition || p.edition || "",
+    tmdb_id: s.tmdb_id || m.id || p.tmdb || null, imdb_id: s.imdb_id || m.imdb_id || p.imdb || null,
+    idTag: (await settingsCache()).folder_id_tag || "none", trashJunk: true, titleVariant: "local",
+  };
+  const cur = d.dir ? `${d.dir}/${d.primary}` : d.primary;
+
+  const hints = [];
+  const addHint = (label, title, year) => { if (title && !hints.some((h) => h.title === title)) hints.push({ label, title, year }); };
+  if (d.folder_parse) addHint("Ordner", d.folder_parse.title, d.folder_parse.year);
+  if (d.file_parse) addHint("Datei", d.file_parse.title, d.file_parse.year);
+  if (d.embedded_title) addHint("Eingebettet", d.embedded_title, null);
+  if (m.title) addHint("TMDB", m.title, m.year);
+  if (m.original_title) addHint("Original", m.original_title, m.year);
+
+  const fracs = [0.12, 0.32, 0.55, 0.78];
+  openModal(`
+    <div class="m-head"><div style="min-width:0"><h3>Film identifizieren &amp; umbenennen</h3><div class="sub" title="${esc(cur)}">${esc(cur)}</div></div>
+      <div class="spacer"></div><button class="btn icon ghost" data-close>${I.close}</button></div>
+    <div class="m-body"><div class="idgrid">
+      <div>
+        <label>Hinweise aus Namen &amp; Datei</label>
+        <div class="hints">${hints.map((h, i) => `<button class="hint" data-hint="${i}" title="Als Suche verwenden"><b>${esc(h.label)}</b>${esc(h.title)}${h.year ? ` (${h.year})` : ""}</button>`).join("") || '<span class="dim">keine</span>'}</div>
+        <div class="hints" style="margin-top:8px">
+          ${d.duration ? `<span class="tag">⏱ ${fmtDur(d.duration)}</span>` : ""}
+          ${d.resolution ? `<span class="tag">${esc(d.resolution)}</span>` : ""}
+          <span class="tag">${fmtSize(d.size)}</span>
+          ${d.file_list.length > 1 ? `<span class="tag">${d.file_list.length} Dateien</span>` : ""}
+        </div>
+        ${S.caps.ffmpeg ? `<div class="sep"></div><label>Szenen aus dem Film</label>
+          <div class="frames">${fracs.map((f) => `<div class="fr shimmer"><img src="/api/thumb/${d.id}?f=${f}" alt="" onload="this.classList.add('loaded');this.parentNode.classList.remove('shimmer')" onerror="this.parentNode.classList.remove('shimmer');this.remove()"><span>${Math.round(f * 100)} %</span></div>`).join("")}</div>
+          <div class="help">Klick zum Vergrößern – hilft, wenn der Name gar nichts verrät.</div>` :
+          `<div class="sep"></div><div class="help">Tipp: Mit installiertem <code>ffmpeg</code> zeigt dieses Fenster Standbilder aus dem Film zur Identifikation.</div>`}
+        <div class="sep"></div>
+        <label>Aktuelle Dateien</label>
+        <div class="filelist">${d.file_list.map((f) => `<div>${esc(f.name)}<span class="sz">${fmtSize(f.size)}</span></div>`).join("")}${d.subs.map((n) => `<div class="dim">${esc(n)}</div>`).join("")}</div>
+      </div>
+      <div>
+        ${S.caps.tmdb ? `<label>Online suchen (TMDB)</label>
+          <div class="searchrow"><input id="id-q" placeholder="Titel" value="${esc(ID.title)}"><input id="id-y" placeholder="Jahr" value="${esc(ID.year || "")}"><button class="btn" id="id-search">${I.search} Suchen</button></div>
+          <div class="results" id="id-results"></div>` :
+          `<div class="alert info">Für die Online-Suche mit Postern einen kostenlosen <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">TMDB-API-Key</a> in den <a href="#" onclick="openSettings();return false">Einstellungen</a> hinterlegen. Titel und Jahr lassen sich auch manuell eintragen.</div>`}
+        <div class="sep"></div>
+        <div class="form-grid">
+          <div><label>Titel</label><input id="id-title" value="${esc(ID.title)}"></div>
+          <div><label>Jahr</label><input id="id-year" inputmode="numeric" value="${esc(ID.year || "")}"></div>
+          <div class="full" id="id-variant"></div>
+          <div><label>Edition (optional)</label><input id="id-edition" list="editions" value="${esc(ID.edition || "")}" placeholder="z.B. Director's Cut">
+            <datalist id="editions">${["Director's Cut", "Extended", "Unrated", "Uncut", "Theatrical", "Final Cut", "Remastered", "IMAX", "Special Edition", "Collector's Edition"].map((e) => `<option value="${e}">`).join("")}</datalist></div>
+          <div><label>ID im Namen</label><select id="id-tag"><option value="none">keine</option><option value="tmdb">TMDB</option><option value="imdb">IMDb</option></select></div>
+          ${d.junk.length ? `<div class="full"><label style="display:flex;gap:8px;align-items:center;color:var(--text);font-weight:500"><input type="checkbox" id="id-junk" checked> ${d.junk.length} Junk-Datei(en) in den Papierkorb (${esc(d.junk.slice(0, 3).join(", "))}${d.junk.length > 3 ? " …" : ""})</label></div>` : ""}
+        </div>
+        <div id="id-preview" style="margin-top:16px"></div>
+      </div>
+    </div></div>
+    <div class="m-foot"><span class="dim" style="font-size:12.5px">Alle Änderungen lassen sich im Verlauf rückgängig machen.</span><div class="spacer"></div>
+      <button class="btn ghost" data-close>Abbrechen</button>
+      ${S.caps.tmdb ? `<button class="btn" id="id-matchonly" title="Nur den TMDB-Treffer merken (Poster/Duplikate), nichts umbenennen" disabled>Nur zuordnen</button>` : ""}
+      <button class="btn primary" id="id-apply" disabled>${I.check} Umbenennen</button></div>`);
+
+  $("#id-tag").value = ID.idTag;
+  $$("[data-hint]").forEach((b) => b.onclick = () => {
+    const h = hints[+b.dataset.hint];
+    if ($("#id-q")) { $("#id-q").value = h.title; $("#id-y").value = h.year || ""; doSearch(); }
+    else { $("#id-title").value = h.title; if (h.year) $("#id-year").value = h.year; syncForm(); }
+  });
+  $$(".frames .fr").forEach((fr) => fr.onclick = () => {
+    const img = fr.querySelector("img"); if (!img) return;
+    const lb = document.createElement("div"); lb.className = "lightbox"; lb.innerHTML = `<img src="${img.src}">`;
+    lb.onclick = () => lb.remove(); document.body.appendChild(lb);
+  });
+  ["id-title", "id-year", "id-edition"].forEach((k) => $("#" + k).oninput = syncForm);
+  $("#id-tag").onchange = syncForm;
+  if ($("#id-junk")) $("#id-junk").onchange = syncForm;
+  if ($("#id-search")) {
+    $("#id-search").onclick = doSearch;
+    $("#id-q").onkeydown = $("#id-y").onkeydown = (e) => { if (e.key === "Enter") doSearch(); };
+  }
+  $("#id-apply").onclick = applyIdentify;
+  if ($("#id-matchonly")) $("#id-matchonly").onclick = matchOnly;
+  renderVariant();
+  syncForm();
+  if (S.caps.tmdb && ID.title) doSearch();
+}
+
+let _settingsCache = null;
+async function settingsCache() {
+  if (!_settingsCache) { try { _settingsCache = (await api("/api/settings")).settings; } catch (_) { _settingsCache = {}; } }
+  return _settingsCache;
+}
+
+async function doSearch() {
+  if (!ID) return;
+  const q = $("#id-q").value.trim(), y = $("#id-y").value.trim();
+  const box = $("#id-results");
+  if (!q) return;
+  box.innerHTML = [1, 2, 3].map(() => `<div class="result"><div class="mini-poster shimmer"></div><div><div class="shimmer" style="height:14px;width:60%;border-radius:4px"></div></div></div>`).join("");
+  try {
+    const r = await api(`/api/tmdb/search?q=${encodeURIComponent(q)}&year=${encodeURIComponent(y)}`);
+    ID.results = r.results;
+    renderResults();
+    // Laufzeiten der Top-Treffer nachladen, um sie mit der Datei zu vergleichen
+    if (ID.d.duration) {
+      r.results.slice(0, 6).forEach(async (res) => {
+        try { const det = await api(`/api/tmdb/movie/${res.id}`); res.runtime = det.runtime; res.imdb_id = det.imdb_id; if (ID && ID.results === r.results) renderResults(); } catch (_) { }
+      });
+    }
+  } catch (e) { box.innerHTML = `<div class="alert err">${esc(e.message)}</div>`; }
+}
+
+function runtimeBadge(runtimeMin) {
+  if (!runtimeMin || !ID.d.duration) return "";
+  const fileMin = ID.d.duration / 60;
+  const diff = Math.abs(fileMin - runtimeMin);
+  const cls = diff <= 4 ? "ok" : diff <= 12 ? "warn" : "error";
+  const txt = diff <= 4 ? "Laufzeit passt" : `Laufzeit ±${Math.round(diff)} min`;
+  return `<span class="tag ${cls}" title="Datei: ${Math.round(fileMin)} min · TMDB: ${runtimeMin} min">⏱ ${txt}</span>`;
+}
+
+function renderResults() {
+  const box = $("#id-results");
+  if (!box) return;
+  if (!ID.results.length) { box.innerHTML = `<div class="dim" style="padding:8px">Keine Treffer – anderen Suchbegriff oder ohne Jahr probieren.</div>`; return; }
+  box.innerHTML = ID.results.map((r, i) => `<div class="result ${ID.sel && ID.sel.id === r.id ? "sel" : ""}" data-r="${i}">
+    ${posterHTML({ id: "x", title: r.title, year: r.year, poster: r.poster, issues: [] }, "mini-poster")}
+    <div style="min-width:0"><div class="rt">${esc(r.title)} <span class="dim">${r.year || ""}</span></div>
+      ${r.original_title && r.original_title !== r.title ? `<div class="ro">${esc(r.original_title)}</div>` : ""}
+      <div class="tags" style="margin-top:4px">${runtimeBadge(r.runtime)}${r.vote ? `<span class="tag">★ ${Number(r.vote).toFixed(1)}</span>` : ""}</div>
+      <div class="ov">${esc(r.overview)}</div></div></div>`).join("");
+  $$("[data-r]", box).forEach((el) => el.onclick = () => selectResult(ID.results[+el.dataset.r]));
+}
+
+async function selectResult(r) {
+  ID.sel = r;
+  renderResults();
+  try {
+    const det = await api(`/api/tmdb/movie/${r.id}`);
+    Object.assign(r, { runtime: det.runtime, imdb_id: det.imdb_id });
+    ID.sel = Object.assign({}, r, det);
+  } catch (_) { }
+  const st = await settingsCache();
+  ID.titleVariant = st.title_language === "original" ? "original" : "local";
+  ID.tmdb_id = r.id; ID.imdb_id = ID.sel.imdb_id || null;
+  $("#id-title").value = ID.titleVariant === "original" ? (ID.sel.original_title || ID.sel.title) : ID.sel.title;
+  if (ID.sel.year) $("#id-year").value = ID.sel.year;
+  renderVariant();
+  renderResults();
+  syncForm();
+}
+
+function renderVariant() {
+  const box = $("#id-variant");
+  const sel = ID.sel;
+  if (!sel || !sel.original_title || sel.original_title === sel.title) { box.innerHTML = ""; return; }
+  box.innerHTML = `<label>Titel-Variante</label><div class="radio-row">
+    <label><input type="radio" name="tv" value="local" ${ID.titleVariant === "local" ? "checked" : ""}><span>${esc(sel.title)}</span></label>
+    <label><input type="radio" name="tv" value="original" ${ID.titleVariant === "original" ? "checked" : ""}><span>${esc(sel.original_title)} (Original)</span></label></div>`;
+  $$("input[name=tv]", box).forEach((r) => r.onchange = () => {
+    ID.titleVariant = r.value;
+    $("#id-title").value = r.value === "original" ? sel.original_title : sel.title;
+    syncForm();
+  });
+}
+
+function formBody() {
+  return {
+    id: ID.d.id, title: $("#id-title").value, year: $("#id-year").value, edition: $("#id-edition").value,
+    tmdb_id: ID.tmdb_id, imdb_id: ID.imdb_id, id_tag: $("#id-tag").value,
+    trash_junk: $("#id-junk") ? $("#id-junk").checked : false,
+  };
+}
+
+const syncForm = debounce(async () => {
+  if (!ID) return;
+  // Manuell geänderter Titel/Jahr, der nicht zum TMDB-Treffer passt -> IDs behalten nur bei Treffer
+  const box = $("#id-preview");
+  const apply = $("#id-apply");
+  const mo = $("#id-matchonly");
+  if (mo) mo.disabled = !ID.tmdb_id;
+  const body = formBody();
+  if (!body.title.trim() || !body.year) {
+    box.innerHTML = `<div class="alert warn">Titel und Erscheinungsjahr angeben – Plex braucht beides zur sicheren Zuordnung.</div>`;
+    apply.disabled = true; return;
+  }
+  try {
+    const plan = await api("/api/plan", body);
+    ID.plan = plan;
+    box.innerHTML = `<div class="preview-name"><span class="lbl">Neuer Plex-Name</span>${esc(plan.folder)}/</div>
+      ${plan.noop ? `<div class="alert info">Bereits korrekt benannt – keine Änderungen nötig.</div>` :
+        `<div class="plan">${plan.ops.map(opHTML).join("")}</div>`}
+      ${plan.warnings.map((w) => `<div class="alert warn">${esc(w)}</div>`).join("")}`;
+    apply.disabled = plan.noop;
+  } catch (e) {
+    box.innerHTML = `<div class="alert err">${esc(e.message)}</div>`;
+    apply.disabled = true;
+  }
+}, 220);
+
+async function applyIdentify() {
+  const btn = $("#id-apply");
+  btn.disabled = true;
+  btn.innerHTML = "Wird umbenannt …";
+  try {
+    const r = await api("/api/apply", formBody());
+    const folder = ID.plan && ID.plan.folder;
+    closeModal();
+    if (r.errors && r.errors.length) toast(r.errors.join(" · "), "err");
+    else toast(`Umbenannt in „${folder}“`, "ok", r.batch ? { label: "Rückgängig", fn: () => undo(r.batch) } : null);
+    await loadState();
+  } catch (e) { toast(e.message, "err"); btn.disabled = false; btn.innerHTML = `${I.check} Umbenennen`; }
+}
+
+async function matchOnly() {
+  try {
+    await api("/api/match", { id: ID.d.id, tmdb_id: ID.tmdb_id });
+    closeModal();
+    toast("TMDB-Treffer zugeordnet", "ok");
+    await loadState();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+/* ---------------- Auto-Fix */
+async function openAutofix() {
+  openModal(`<div class="m-head"><h3>Auto-Fix</h3><div class="spacer"></div><button class="btn icon ghost" data-close>${I.close}</button></div>
+    <div class="m-body"><div class="empty-state">Berechne Vorschläge …</div></div>`);
+  let props;
+  try { props = (await api("/api/autofix")).proposals; } catch (e) { toast(e.message, "err"); closeModal(); return; }
+  const stLabel = { ready: ["ok", "bereit"], check: ["warn", "prüfen"], conflict: ["error", "Konflikt"], manual: ["", "manuell"] };
+  const actionable = props.filter((p) => p.status === "ready" || p.status === "check");
+  openModal(`
+    <div class="m-head"><div><h3>Auto-Fix</h3><div class="sub" style="font-family:inherit">${actionable.length} Film(e) automatisch korrigierbar · ${props.length - actionable.length} brauchen Handarbeit</div></div>
+      <div class="spacer"></div><button class="btn icon ghost" data-close>${I.close}</button></div>
+    <div class="m-body">
+      ${!props.length ? `<div class="empty-state"><div class="big">✨</div><h3>Nichts zu tun</h3></div>` : `
+      <div class="toolbar" style="margin-top:0">
+        <button class="btn small" id="af-all">Alle sicheren</button><button class="btn small ghost" id="af-none">Keine</button>
+        <div class="spacer"></div>
+        <label style="display:flex;gap:8px;align-items:center;margin:0;color:var(--text);font-weight:500"><input type="checkbox" id="af-junk"> Junk-Dateien in Papierkorb</label>
+      </div>
+      <div class="table-wrap"><table class="af-table"><tbody>${props.map((p) => `<tr>
+        <td class="cb">${p.status === "ready" || p.status === "check" ? `<input type="checkbox" class="afcb" value="${p.id}" ${p.status === "ready" ? "checked" : ""}>` : ""}</td>
+        <td style="width:90px"><span class="tag ${stLabel[p.status][0]}">${stLabel[p.status][1]}</span></td>
+        <td><div class="rename" style="margin:0"><span class="from">${esc(p.from)}</span>${p.to ? `<span class="to">${esc(p.to)}/</span>` : ""}</div>
+          ${p.reason ? `<div class="dim" style="font-size:12px;margin-top:3px">${esc(p.reason)}${p.suggestion && p.suggestion.source === "tmdb" ? ` · TMDB ${Math.round(p.suggestion.confidence * 100)} %` : ""}</div>` : ""}</td>
+        <td style="width:110px;text-align:right"><button class="btn small ghost" data-edit="${p.id}">${I.edit} Anpassen</button></td></tr>`).join("")}</tbody></table></div>`}
+    </div>
+    <div class="m-foot"><span class="dim" style="font-size:12.5px">Vorhandene Dateien werden nie überschrieben. Alles ist rückgängig machbar.</span><div class="spacer"></div>
+      <button class="btn ghost" data-close>Abbrechen</button>
+      <button class="btn primary" id="af-apply" ${actionable.length ? "" : "disabled"}>${I.wand} <span id="af-n"></span></button></div>`);
+  const upd = () => { const n = $$(".afcb:checked").length; $("#af-n").textContent = `${n} Film(e) umbenennen`; $("#af-apply").disabled = !n; };
+  $$(".afcb").forEach((c) => c.onchange = upd);
+  if ($("#af-all")) $("#af-all").onclick = () => { $$(".afcb").forEach((c) => c.checked = props.find((p) => p.id === c.value).status === "ready"); upd(); };
+  if ($("#af-none")) $("#af-none").onclick = () => { $$(".afcb").forEach((c) => c.checked = false); upd(); };
+  $$("[data-edit]").forEach((b) => b.onclick = () => { closeModal(); openIdentify(b.dataset.edit); });
+  upd();
+  $("#af-apply").onclick = async () => {
+    const ids = $$(".afcb:checked").map((c) => c.value);
+    const btn = $("#af-apply"); btn.disabled = true; btn.textContent = "Wird umbenannt …";
+    try {
+      const r = await api("/api/autofix", { ids, trash_junk: $("#af-junk") && $("#af-junk").checked });
+      closeModal();
+      if (r.errors && r.errors.length) toast(`${r.count} umbenannt, ${r.errors.length} Fehler: ${r.errors.slice(0, 2).join(" · ")}`, "err");
+      else toast(`${r.count} Film(e) umbenannt`, "ok", r.batch ? { label: "Rückgängig", fn: () => undo(r.batch) } : null);
+      await loadState();
+    } catch (e) { toast(e.message, "err"); btn.disabled = false; upd(); }
+  };
+}
+
+/* ---------------- Einstellungen */
+async function openSettings() {
+  closeDrawer();
+  let d;
+  try { d = await api("/api/settings"); } catch (e) { toast(e.message, "err"); return; }
+  const s = d.settings, c = d.capabilities;
+  const yes = (v, l) => `<span class="tag ${v ? "ok" : ""}">${v ? "✓" : "✗"} ${l}</span>`;
+  openModal(`
+    <div class="m-head"><h3>Einstellungen</h3><div class="spacer"></div><button class="btn icon ghost" data-close>${I.close}</button></div>
+    <div class="m-body">
+      <div class="tags" style="margin-bottom:18px">${yes(c.ffprobe, "ffprobe")}${yes(c.ffmpeg, "ffmpeg")}${yes(c.tmdb, "TMDB")}${yes(c.plex, "Plex")}<span class="tag">v${esc(c.version)}</span></div>
+      <div class="settings-grid">
+        <div class="full"><label>Plex-Hauptordner</label><input id="s-plex_root" value="${esc(s.plex_root)}">
+          <div class="help">Erkannte Film-Bibliotheken: ${d.detected_libraries.map((l) => `<code>${esc(l)}</code>`).join(", ") || "<b>keine</b>"}<br>Unterordner mit „Film/Movie/Kino“ im Namen werden automatisch erkannt, Serien/Musik übersprungen.</div></div>
+        <div class="full"><label>Film-Bibliotheken manuell (eine pro Zeile, optional)</label><textarea id="s-libraries" rows="2" placeholder="/Plex/Filme">${esc((s.libraries || []).join("\n"))}</textarea></div>
+        <div class="full"><label>TMDB API-Key oder Read-Access-Token</label><input id="s-tmdb_api_key" type="password" value="${esc(s.tmdb_api_key)}" placeholder="kostenlos auf themoviedb.org">
+          <div class="help">Für Online-Suche, Poster, Duplikat-Erkennung über verschiedene Schreibweisen. <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Key beantragen</a></div></div>
+        <div><label>TMDB-Sprache</label><select id="s-tmdb_language">${["de-DE", "de-AT", "de-CH", "en-US", "en-GB", "fr-FR", "es-ES", "it-IT"].map((l) => `<option ${s.tmdb_language === l ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+        <div><label>Titel für Ordnernamen</label><select id="s-title_language">
+          <option value="local" ${s.title_language === "local" ? "selected" : ""}>TMDB-Titel (Sprache oben)</option>
+          <option value="original" ${s.title_language === "original" ? "selected" : ""}>Originaltitel</option>
+          <option value="parsed" ${s.title_language === "parsed" ? "selected" : ""}>Wie im Dateinamen</option></select></div>
+        <div><label>ID im Ordnernamen</label><select id="s-folder_id_tag">
+          <option value="none" ${s.folder_id_tag === "none" ? "selected" : ""}>keine</option>
+          <option value="tmdb" ${s.folder_id_tag === "tmdb" ? "selected" : ""}>{tmdb-…} (empfohlen von Plex)</option>
+          <option value="imdb" ${s.folder_id_tag === "imdb" ? "selected" : ""}>{imdb-…}</option></select></div>
+        <div><label>ffprobe/ffmpeg nutzen</label><select id="s-use_ffprobe"><option value="1" ${s.use_ffprobe ? "selected" : ""}>ja</option><option value="0" ${s.use_ffprobe ? "" : "selected"}>nein</option></select><div class="help">Änderung wirkt nach Neustart.</div></div>
+        <div><label>Plex-Server-URL (optional)</label><input id="s-plex_url" value="${esc(s.plex_url)}" placeholder="http://127.0.0.1:32400"></div>
+        <div><label>Plex-Token</label><input id="s-plex_token" type="password" value="${esc(s.plex_token)}"><div class="help">Nach Änderungen wird Plex automatisch neu gescannt.</div></div>
+        <div><label>Login-Benutzer (optional)</label><input id="s-auth_user" value="${esc(s.auth_user)}" autocomplete="off"></div>
+        <div><label>Login-Passwort</label><input id="s-auth_password" type="password" value="${esc(s.auth_password)}" autocomplete="new-password"></div>
+        <div><label>Port</label><input id="s-port" value="${esc(s.port)}"><div class="help">Wirkt nach Neustart; belegt → nächster freier.</div></div>
+        <div><label>Datenverzeichnis</label><input value="${esc(d.data_dir)}" disabled></div>
+      </div>
+    </div>
+    <div class="m-foot"><div class="spacer"></div><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="s-save">Speichern</button></div>`, true);
+  $("#s-save").onclick = async () => {
+    const keys = ["plex_root", "libraries", "tmdb_api_key", "tmdb_language", "title_language", "folder_id_tag", "plex_url", "plex_token", "auth_user", "auth_password", "port"];
+    const out = {};
+    keys.forEach((k) => out[k] = $("#s-" + k).value);
+    out.use_ffprobe = $("#s-use_ffprobe").value === "1";
+    try {
+      await api("/api/settings", { settings: out });
+      _settingsCache = null;
+      closeModal();
+      toast("Gespeichert", "ok");
+      await loadState();
+    } catch (e) { toast(e.message, "err"); }
+  };
+}
+
+/* ================================================================== Toasts */
+function toast(msg, type = "", action = null) {
+  const el = document.createElement("div");
+  el.className = `toast ${type}`;
+  el.innerHTML = `<span class="sdot ${type === "err" ? "error" : type === "ok" ? "ok" : "warn"}"></span><span>${esc(msg)}</span>`;
+  if (action) {
+    const b = document.createElement("button");
+    b.className = "btn small"; b.innerHTML = `${I.undo} ${esc(action.label)}`;
+    b.onclick = () => { el.remove(); action.fn(); };
+    el.appendChild(b);
+  }
+  $("#toasts").appendChild(el);
+  setTimeout(() => el.remove(), action ? 9000 : 4500);
+}
+
+/* ================================================================== Init */
+$$("#tabs button").forEach((b) => b.onclick = () => go(b.dataset.view));
+$("#btn-scan").onclick = async () => { try { await api("/api/scan", {}); S.status.scanning = true; renderProgress(); } catch (e) { toast(e.message, "err"); } };
+$("#btn-autofix").onclick = openAutofix;
+$("#btn-settings").onclick = openSettings;
+$("#scrim").onclick = closeDrawer;
+function handleHash() {
+  const h = location.hash.slice(1);
+  const m = h.match(/^(item|identify)=([0-9a-f]{12})$/);
+  if (m) { (m[1] === "item" ? openDetail : openIdentify)(m[2]); return; }
+  if (h === "autofix") { openAutofix(); return; }
+  if (h === "settings") { openSettings(); return; }
+  if (h && h !== S.view && ["library", "problems", "duplicates", "history"].includes(h)) go(h);
+}
+window.addEventListener("hashchange", handleHash);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { if ($(".lightbox")) $(".lightbox").remove(); else if ($("#modal").classList.contains("on")) closeModal(); else closeDrawer(); }
+  if (e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { const q = $("#q"); if (q) { e.preventDefault(); q.focus(); } }
+});
+
+loadState().then(() => { if (/^#(item=|identify=|autofix$|settings$)/.test(location.hash)) handleHash(); }).catch((e) => toast(e.message, "err"));
+setInterval(poll, 2500);

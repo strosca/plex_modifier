@@ -1,0 +1,631 @@
+"""Durchsucht die Film-Bibliotheken und bewertet die Plex-Konformität."""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import threading
+import time
+import traceback
+from pathlib import Path
+from typing import Optional
+
+from . import naming as N
+from .tmdb import TmdbError
+
+SYSTEM_DIRS = {"@eadir", "$recycle.bin", "lost+found", "system volume information", ".trash",
+               "#recycle", "@recycle", ".@__thumb", "@tmp", "plex versions", ".grab"}
+FOLDER_ART = re.compile(r"^(poster|folder|cover|default|movie|fanart|backdrop|background|art|banner|"
+                        r"logo|clearlogo|clearart|disc|discart|landscape|thumb|theme)(-\d+)?\.", re.I)
+SAMPLE_RE = re.compile(r"(?:^|[\s._-])sample(?:$|[\s._-])", re.I)
+
+SEVERITY = {"error": 3, "warn": 2, "info": 1}
+
+ISSUE_TEXT = {
+    "loose_file": ("error", "Datei liegt lose im Bibliotheksordner – Plex erwartet einen eigenen Ordner pro Film."),
+    "shared_folder": ("error", "Mehrere verschiedene Filme liegen im selben Ordner."),
+    "folder_format": ("error", "Ordnername entspricht nicht dem Muster „Titel (Jahr)“."),
+    "no_year": ("error", "Kein Erscheinungsjahr erkennbar."),
+    "unclear": ("error", "Titel ist nicht erkennbar – bitte manuell zuordnen."),
+    "release_junk": ("warn", "Release-Tags im Namen (z.B. 1080p, x264, German)."),
+    "file_mismatch": ("warn", "Dateiname passt nicht zum Ordnernamen."),
+    "sub_mismatch": ("warn", "Untertitel-Dateien passen nicht zum Dateinamen des Films."),
+    "duplicate": ("warn", "Film ist mehrfach vorhanden."),
+    "nested": ("info", "Ordner ist in einem Unterordner verschachtelt."),
+    "junk_files": ("info", "Überflüssige Dateien im Ordner (Samples, .txt, .url …)."),
+    "versions": ("info", "Mehrere Versionen desselben Films im Ordner."),
+    "id_mismatch": ("warn", "Die ID im Namen passt nicht zum erkannten TMDB-Treffer."),
+}
+
+
+def _hid(*parts: str) -> str:
+    return hashlib.sha1("|".join(parts).encode("utf-8", "surrogateescape")).hexdigest()[:12]
+
+
+def _is_sample(name: str, size: int) -> bool:
+    stem, _ = N.split_ext(name)
+    return bool(SAMPLE_RE.search(stem)) and size < 1_500_000_000
+
+
+def _is_local_extra(name: str) -> bool:
+    stem, _ = N.split_ext(name)
+    return stem.lower().endswith(N.LOCAL_EXTRA_SUFFIXES)
+
+
+def _height_label(h: Optional[int]) -> Optional[str]:
+    if not h:
+        return None
+    if h >= 1600:
+        return "2160p"
+    if h >= 900:
+        return "1080p"
+    if h >= 650:
+        return "720p"
+    if h >= 500:
+        return "576p"
+    return "SD"
+
+
+class Scanner:
+    def __init__(self, config, mediainfo, tmdb) -> None:
+        self.config = config
+        self.media = mediainfo
+        self.tmdb = tmdb
+        self.lock = threading.RLock()
+        self.items: list[dict] = []
+        self.by_id: dict[str, dict] = {}
+        self.empty_dirs: list[dict] = []
+        self.duplicates: list[dict] = []
+        self.version = 0
+        self.status = {"scanning": False, "enriching": False, "progress": 0, "total": 0,
+                       "last_scan": None, "duration": None, "error": None, "message": ""}
+        self._scan_thread: Optional[threading.Thread] = None
+        self._enrich_thread: Optional[threading.Thread] = None
+        self._rescan_requested = False
+        self.media.on_update = self._on_media_update
+
+    # ------------------------------------------------------------------ Steuerung
+    def start_scan(self) -> bool:
+        with self.lock:
+            if self.status["scanning"]:
+                self._rescan_requested = True
+                return False
+            self.status["scanning"] = True
+            self.status["error"] = None
+        self._scan_thread = threading.Thread(target=self._scan_safe, daemon=True)
+        self._scan_thread.start()
+        return True
+
+    def scan_now(self) -> None:
+        """Synchroner Scan (z.B. direkt nach Umbenennungen)."""
+        if self._scan_thread and self._scan_thread.is_alive():
+            self._scan_thread.join()
+        with self.lock:
+            self.status["scanning"] = True
+        self._scan_safe()
+
+    def _scan_safe(self) -> None:
+        try:
+            self._scan()
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            with self.lock:
+                self.status["error"] = str(exc)
+        finally:
+            with self.lock:
+                self.status["scanning"] = False
+                again = self._rescan_requested
+                self._rescan_requested = False
+            if again:
+                self.start_scan()
+            else:
+                self._start_enrich()
+
+    def _on_media_update(self) -> None:
+        with self.lock:
+            changed = False
+            for it in self.items:
+                before = it.get("embedded_title")
+                self._attach_media(it)
+                if it.get("embedded_title") != before:
+                    it.pop("match_failed", None)
+                    self._evaluate(it)
+                    changed = True
+            if changed:
+                self.duplicates = self._find_duplicates(self.items)
+            self.version += 1
+        if changed:
+            self._start_enrich()
+
+    # ------------------------------------------------------------------ Scan
+    def _scan(self) -> None:
+        t0 = time.time()
+        roots = self.config.library_roots()
+        with self.lock:
+            self.status.update(progress=0, message="Scanne Ordner …")
+        items: list[dict] = []
+        empty: list[dict] = []
+        if not roots:
+            with self.lock:
+                self.status["error"] = (f"Keine Bibliothek gefunden – existiert „{self.config['plex_root']}“? "
+                                        "Pfade in den Einstellungen prüfen.")
+        for lib in roots:
+            excl = self.config.excluded_top_dirs(lib)
+            self._walk(lib, lib, excl, items, empty)
+
+        # Matches aus vorherigem Scan übernehmen (TMDB-Anreicherung)
+        with self.lock:
+            old = {it["id"]: it for it in self.items}
+        for it in items:
+            prev = old.get(it["id"])
+            if prev and prev.get("match") and prev.get("match_key") == it.get("match_key"):
+                it["match"] = prev["match"]
+            self._attach_media(it)
+            self._evaluate(it)
+        dups = self._find_duplicates(items)
+        items.sort(key=lambda i: (N.normalize_for_compare(i["parsed"]["title"]), i["parsed"]["year"] or 0))
+        with self.lock:
+            self.items = items
+            self.by_id = {i["id"]: i for i in items}
+            self.empty_dirs = empty
+            self.duplicates = dups
+            self.version += 1
+            self.status.update(last_scan=time.time(), duration=round(time.time() - t0, 2),
+                               progress=len(items), total=len(items), message="")
+
+    def _walk(self, lib: Path, d: Path, excl: set, items: list, empty: list) -> bool:
+        """Rekursiv; gibt zurück, ob im Teilbaum Videos liegen."""
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            return True  # nicht lesbar -> nicht als leer melden
+        files, subdirs, extras_dirs = [], [], []
+        for e in entries:
+            name = e.name
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    low = name.lower()
+                    if name.startswith(".") or low in SYSTEM_DIRS:
+                        continue
+                    if d == lib and name in excl:
+                        continue
+                    if low in N.EXTRAS_DIRS:
+                        extras_dirs.append(name)
+                        continue
+                    subdirs.append(Path(e.path))
+                elif e.is_file():
+                    st = e.stat()
+                    files.append((name, st.st_size, st.st_mtime))
+            except OSError:
+                continue
+
+        child_video = False
+        for sd in sorted(subdirs):
+            if self._walk(lib, sd, excl, items, empty):
+                child_video = True
+
+        videos, subs, images, nfos, junk = [], [], [], [], []
+        for name, size, mtime in files:
+            _, ext = N.split_ext(name)
+            if ext in N.VIDEO_EXT:
+                if _is_sample(name, size):
+                    junk.append(name)
+                elif _is_local_extra(name):
+                    continue
+                else:
+                    videos.append({"name": name, "size": size, "mtime": mtime})
+            elif ext in N.SUB_EXT:
+                subs.append(name)
+            elif ext in N.IMAGE_EXT:
+                images.append(name)
+            elif ext == ".nfo":
+                nfos.append(name)
+            elif ext in N.JUNK_EXT or name.lower() in ("thumbs.db", ".ds_store", "desktop.ini"):
+                junk.append(name)
+
+        if not videos:
+            if not child_video and d != lib:
+                # nur den obersten leeren Ordner melden
+                rel = d.relative_to(lib)
+                if not any(str(rel).startswith(e["rel"] + os.sep) for e in empty if e["lib"] == str(lib)):
+                    empty[:] = [e for e in empty
+                                if not (e["lib"] == str(lib) and e["rel"].startswith(str(rel) + os.sep))]
+                    size = sum(f[1] for f in files)
+                    empty.append({"id": _hid("empty", str(d)), "lib": str(lib), "rel": str(rel),
+                                  "path": str(d), "files": len(files), "size": size,
+                                  "has_extras": bool(extras_dirs)})
+            return child_video
+
+        groups = self._group_videos(d, lib, videos)
+        is_root = d == lib
+        owns = (not is_root) and len(groups) == 1 and not child_video
+        rel_dir = "" if is_root else str(d.relative_to(lib))
+        depth = 0 if is_root else len(d.relative_to(lib).parts)
+
+        claimed: set = set()
+        for g in groups:
+            g["files"].sort(key=lambda f: (f["part"] or 0, -f["size"]))
+            primary = max(g["files"], key=lambda f: f["size"])
+            item = {
+                "id": _hid(str(d / primary["name"])),
+                "library": str(lib),
+                "dir": rel_dir,
+                "dir_abs": str(d),
+                "folder_name": "" if is_root else d.name,
+                "owns_folder": owns,
+                "in_root": is_root,
+                "shared": (not is_root) and len(groups) > 1,
+                "has_children": child_video,
+                "depth": depth,
+                "files": g["files"],
+                "primary": primary["name"],
+                "size": sum(f["size"] for f in g["files"]),
+                "added": max(f["mtime"] for f in g["files"]),
+                "extras_dirs": extras_dirs if owns else [],
+                "subs": [], "images": [], "nfos": [], "junk": [],
+                "folder_files": [],
+            }
+            stems = [N.split_ext(f["name"])[0] for f in g["files"]]
+            for coll, key in ((subs, "subs"), (images, "images"), (nfos, "nfos")):
+                for name in coll:
+                    if any(name.lower().startswith(s.lower()) for s in stems):
+                        item[key].append(name)
+                        claimed.add(name)
+            items.append(item)
+            g["item"] = item
+
+        if owns:
+            it = groups[0]["item"]
+            for name in subs:
+                if name not in claimed:
+                    it["subs"].append(name)
+            # Untertitel in "Subs"/"Subtitles"-Ordnern findet Plex nicht -> mit aufnehmen
+            for ed in extras_dirs:
+                if ed.lower() not in ("subs", "subtitles"):
+                    continue
+                try:
+                    for e in os.scandir(d / ed):
+                        if e.is_file() and N.split_ext(e.name)[1] in N.SUB_EXT:
+                            it["subs"].append(f"{ed}/{e.name}")
+                except OSError:
+                    pass
+            for name in images + nfos:
+                if name not in claimed:
+                    it["folder_files"].append(name)
+            it["junk"] = junk
+        else:
+            for g in groups:
+                g["item"]["junk"] = []
+
+        for g in groups:
+            it = g["item"]
+            fparse = N.parse_name(it["folder_name"], is_file=False) if it["folder_name"] else None
+            pparse = N.parse_name(it["primary"], is_file=True)
+            it["folder_parse"] = fparse
+            it["file_parse"] = pparse
+            it["parsed"] = it["parsed_base"] = self._merge_parse(fparse if owns else None, pparse)
+            it["match_key"] = f"{it['parsed']['title']}|{it['parsed']['year']}|{it['parsed'].get('tmdb')}"
+        return True
+
+    def _group_videos(self, d: Path, lib: Path, videos: list) -> list[dict]:
+        folder_parse = N.parse_name(d.name, is_file=False) if d != lib else None
+        folder_clear = folder_parse and not N.is_unclear_title(folder_parse["title"])
+        groups: dict[str, dict] = {}
+        for v in videos:
+            p = N.parse_name(v["name"], is_file=True)
+            stem, _ = N.split_ext(v["name"])
+            if re.fullmatch(r"(?:cd|disc|disk|dvd|part|pt)[\s._-]?(\d{1,2})", stem, re.I):
+                p["part"] = int(re.search(r"\d+", stem).group(0))
+                p["title"] = ""
+            v["part"] = p["part"]
+            v["parsed_title"] = p["title"]
+            title_unclear = N.is_unclear_title(p["title"])
+            if folder_clear and (title_unclear or N.similarity(p["title"], folder_parse["title"]) >= 0.8):
+                key = "__folder__"
+            elif title_unclear:
+                key = "__unclear__" if d != lib else "__u__" + v["name"]
+            else:
+                key = N.normalize_for_compare(p["title"]) + f"|{p['year'] or ''}"
+                # gleicher Titel ohne/mit Jahr zusammenlegen
+                for existing in list(groups):
+                    if existing.split("|")[0] == key.split("|")[0] and (
+                            existing.endswith("|") or key.endswith("|")):
+                        key = existing
+                        break
+            groups.setdefault(key, {"files": []})["files"].append(v)
+        # unklare Dateien in Ordner mit genau einer erkannten Gruppe -> dazu
+        if "__unclear__" in groups and len(groups) == 2:
+            other = next(k for k in groups if k != "__unclear__")
+            groups[other]["files"].extend(groups.pop("__unclear__")["files"])
+        return list(groups.values())
+
+    @staticmethod
+    def _merge_parse(fp: Optional[dict], pp: dict) -> dict:
+        def good(p):
+            return p and p["title"] and not N.is_unclear_title(p["title"])
+
+        if good(fp) and (fp["year"] or not pp["year"]):
+            base, other = fp, pp
+            src = "folder"
+        elif good(pp):
+            base, other = pp, fp
+            src = "file"
+        elif good(fp):
+            base, other = fp, pp
+            src = "folder"
+        else:
+            base, other = pp, fp
+            src = "file"
+        out = dict(base)
+        if other:
+            for k in ("year", "edition", "tmdb", "imdb", "resolution"):
+                if not out.get(k) and other.get(k):
+                    # Jahr nur übernehmen, wenn Titel ähnlich
+                    if k == "year" and other.get("title") and base.get("title") and \
+                            N.similarity(other["title"], base["title"]) < 0.6:
+                        continue
+                    out[k] = other[k]
+        out["source"] = src
+        return out
+
+    # ------------------------------------------------------------------ Bewertung
+    def _attach_media(self, it: dict) -> None:
+        if not self.media.available:
+            return
+        d = Path(it["dir_abs"])
+        for f in it["files"]:
+            info = self.media.get(d / f["name"])
+            if info is not None:
+                f["media"] = info
+        prim = next((f for f in it["files"] if f["name"] == it["primary"]), None)
+        if prim and prim.get("media") and not prim["media"].get("error"):
+            m = prim["media"]
+            it["resolution"] = _height_label(m.get("height"))
+            it["duration"] = m.get("duration")
+            it["vcodec"] = m.get("vcodec")
+            it["hdr"] = m.get("hdr")
+            it["embedded_title"] = m.get("title")
+        elif not it.get("resolution"):
+            it["resolution"] = it["parsed"].get("resolution")
+
+    def _evaluate(self, it: dict) -> None:
+        codes: list[str] = []
+        p = dict(it["parsed_base"])
+        # Eingebetteter Titel (Container-Metadaten) als zusätzliche Quelle
+        emb = it.get("embedded_title")
+        if emb:
+            ep = N.parse_name(emb, is_file=False)
+            if ep["title"] and ep["year"] and not N.is_unclear_title(ep["title"]):
+                if N.is_unclear_title(p["title"]):
+                    p.update(title=ep["title"], year=ep["year"], source="embedded")
+                elif not p["year"] and N.similarity(p["title"], ep["title"]) >= 0.8:
+                    p.update(year=ep["year"], source="embedded")
+        it["parsed"] = p
+        if it["in_root"]:
+            codes.append("loose_file")
+        if not it["in_root"] and (it["shared"] or it["has_children"]):
+            codes.append("shared_folder")
+        if it["owns_folder"]:
+            fprobs = N.check_folder_name(it["folder_name"])
+            codes.extend(fprobs)
+            if not fprobs:
+                for f in it["files"]:
+                    if N.check_file_name(f["name"], it["folder_name"]):
+                        codes.append("file_mismatch")
+                        break
+                if len(it["files"]) > 1 and not any(f["part"] for f in it["files"]):
+                    codes.append("versions")
+            if it["depth"] > 1:
+                codes.append("nested")
+            if it["folder_parse"] and it["folder_parse"]["junk"]:
+                codes.append("release_junk")
+            if it["junk"]:
+                codes.append("junk_files")
+            stems = [N.split_ext(f["name"])[0].lower() for f in it["files"]]
+            if any(not any(s.lower().startswith(st) for st in stems) for s in it["subs"]):
+                codes.append("sub_mismatch")
+        elif it["file_parse"]["junk"] and not N.is_unclear_title(p["title"]):
+            codes.append("release_junk")
+        if N.is_unclear_title(p["title"]):
+            codes.append("unclear")
+        elif not p["year"] and not (it.get("match") and it["match"].get("confidence", 0) >= 0.9):
+            codes.append("no_year")
+        m = it.get("match")
+        if m and p.get("tmdb") and str(m.get("id")) != str(p["tmdb"]):
+            codes.append("id_mismatch")
+        seen = []
+        for c in codes:
+            if c not in seen:
+                seen.append(c)
+        it["issues"] = [{"code": c, "severity": ISSUE_TEXT[c][0], "text": ISSUE_TEXT[c][1]} for c in seen]
+        self._set_status(it)
+        it["suggestion"] = self.suggest(it)
+
+    @staticmethod
+    def _set_status(it: dict) -> None:
+        sev = max((SEVERITY[i["severity"]] for i in it["issues"]), default=0)
+        it["status"] = {3: "error", 2: "warn", 1: "info", 0: "ok"}[sev]
+        it["needs_fix"] = any(i["severity"] in ("error", "warn") and i["code"] != "duplicate"
+                              for i in it["issues"])
+
+    def suggest(self, it: dict) -> Optional[dict]:
+        """Vorschlag für den Plex-konformen Namen (aus TMDB oder dem Dateinamen)."""
+        p = it["parsed"]
+        m = it.get("match")
+        lang_mode = self.config["title_language"]
+        sugg = None
+        if m and m.get("confidence", 0) >= 0.8 and m.get("year"):
+            title = m["original_title"] if lang_mode == "original" else m["title"]
+            if lang_mode == "parsed" and p["title"] and not N.is_unclear_title(p["title"]):
+                title = p["title"]
+            sugg = {"title": title, "year": m["year"], "edition": p.get("edition"),
+                    "tmdb_id": m.get("id"), "imdb_id": m.get("imdb_id"), "source": "tmdb",
+                    "confidence": m["confidence"]}
+            if p["year"] and abs(p["year"] - m["year"]) > 1:
+                sugg["confidence"] = min(sugg["confidence"], 0.6)
+        elif p["title"] and p["year"] and not N.is_unclear_title(p["title"]):
+            sugg = {"title": p["title"], "year": p["year"], "edition": p.get("edition"),
+                    "tmdb_id": p.get("tmdb"), "imdb_id": p.get("imdb"), "source": "name",
+                    "confidence": 0.85 if not it["file_parse"]["junk"] or it["owns_folder"] else 0.8}
+        if not sugg:
+            return None
+        id_tag = None
+        mode = self.config["folder_id_tag"]
+        if mode == "tmdb" and sugg.get("tmdb_id"):
+            id_tag = f"tmdb-{sugg['tmdb_id']}"
+        elif mode == "imdb" and sugg.get("imdb_id"):
+            id_tag = f"imdb-{sugg['imdb_id']}"
+        sugg["folder"] = N.build_folder_name(sugg["title"], sugg["year"], sugg.get("edition"), id_tag)
+        sugg["id_tag"] = id_tag
+        sugg["auto_ok"] = sugg["confidence"] >= 0.8
+        # Zielordner existiert schon (anderer Film dort)? -> kein Auto-Fix
+        tdir = Path(it["library"]) / sugg["folder"]
+        cur = Path(it["dir_abs"])
+        try:
+            if tdir != cur and tdir.is_dir() and not os.path.samefile(tdir, cur):
+                with os.scandir(tdir) as entries:
+                    has_video = any(N.split_ext(e.name)[1] in N.VIDEO_EXT for e in entries if e.is_file())
+                if has_video:
+                    sugg["conflict"] = "Zielordner existiert bereits mit einem Film – vermutlich ein Duplikat."
+                    sugg["auto_ok"] = False
+        except OSError:
+            pass
+        return sugg
+
+    # ------------------------------------------------------------------ Duplikate
+    def _find_duplicates(self, items: list) -> list[dict]:
+        groups: dict[str, list] = {}
+        for it in items:
+            p = it["parsed"]
+            m = it.get("match")
+            ed = N.normalize_for_compare(p.get("edition") or "")
+            if m and m.get("confidence", 0) >= 0.9:
+                key = f"tmdb:{m['id']}|{ed}"
+            elif p.get("tmdb"):
+                key = f"tmdb:{p['tmdb']}|{ed}"
+            elif p["year"] and not N.is_unclear_title(p["title"]):
+                key = f"t:{N.normalize_for_compare(p['title'])}|{p['year']}|{ed}"
+            else:
+                continue
+            groups.setdefault(key, []).append(it)
+        # identische Dateigrößen (> 200 MB) – sehr wahrscheinlich gleiche Datei
+        by_size: dict[int, list] = {}
+        for it in items:
+            for f in it["files"]:
+                if f["size"] > 200_000_000:
+                    by_size.setdefault(f["size"], []).append(it)
+        out = []
+        seen_sets = []
+        for key, its in groups.items():
+            if len(its) > 1:
+                out.append({"key": key, "kind": "title", "items": [i["id"] for i in its]})
+                seen_sets.append({i["id"] for i in its})
+        for size, its in by_size.items():
+            ids = {i["id"] for i in its}
+            if len(ids) > 1 and not any(ids <= s for s in seen_sets):
+                out.append({"key": f"size:{size}", "kind": "size", "items": sorted(ids)})
+                seen_sets.append(ids)
+        dup_ids = set().union(*seen_sets) if seen_sets else set()
+        for it in items:
+            it["issues"] = [i for i in it["issues"] if i["code"] != "duplicate"]
+            if it["id"] in dup_ids:
+                it["issues"].append({"code": "duplicate", "severity": "warn", "text": ISSUE_TEXT["duplicate"][1]})
+                self._set_status(it)
+        return out
+
+    # ------------------------------------------------------------------ TMDB-Anreicherung
+    def _start_enrich(self) -> None:
+        if not self.tmdb.enabled:
+            return
+        if self._enrich_thread and self._enrich_thread.is_alive():
+            return
+        self._enrich_thread = threading.Thread(target=self._enrich, daemon=True)
+        self._enrich_thread.start()
+
+    def _enrich(self) -> None:
+        with self.lock:
+            todo = [it for it in self.items if not it.get("match") and not it.get("match_failed")]
+            self.status.update(enriching=True, message=f"TMDB-Abgleich: 0/{len(todo)}")
+        done = 0
+        try:
+            for it in todo:
+                p = it["parsed"]
+                if N.is_unclear_title(p["title"]) and not p.get("tmdb"):
+                    continue
+                try:
+                    m = self.tmdb.best_match(p["title"], p["year"], p.get("tmdb"))
+                except TmdbError as exc:
+                    with self.lock:
+                        self.status["error"] = str(exc)
+                    break
+                with self.lock:
+                    if m and m.get("confidence", 0) >= 0.55:
+                        it["match"] = m
+                    else:
+                        it["match_failed"] = True
+                    self._evaluate(it)
+                    done += 1
+                    self.status["message"] = f"TMDB-Abgleich: {done}/{len(todo)}"
+                    if done % 20 == 0:
+                        self.duplicates = self._find_duplicates(self.items)
+                        self.version += 1
+                        self.tmdb.flush()
+        finally:
+            with self.lock:
+                self.duplicates = self._find_duplicates(self.items)
+                self.status.update(enriching=False, message="")
+                self.version += 1
+            self.tmdb.flush()
+
+    def set_match(self, it: dict, match: Optional[dict]) -> None:
+        with self.lock:
+            it["match"] = match
+            self._evaluate(it)
+            self.duplicates = self._find_duplicates(self.items)
+            self.version += 1
+
+    # ------------------------------------------------------------------ Ausgabe
+    def stats(self) -> dict:
+        with self.lock:
+            its = self.items
+            return {
+                "movies": len(its),
+                "size": sum(i["size"] for i in its),
+                "errors": sum(1 for i in its if i["status"] == "error"),
+                "warnings": sum(1 for i in its if i["status"] == "warn"),
+                "ok": sum(1 for i in its if i["status"] in ("ok", "info")),
+                "needs_fix": sum(1 for i in its if i["needs_fix"]),
+                "duplicates": len(self.duplicates),
+                "empty_dirs": len(self.empty_dirs),
+                "libraries": [str(p) for p in self.config.library_roots()],
+            }
+
+    @staticmethod
+    def summary(it: dict) -> dict:
+        p = it["parsed"]
+        m = it.get("match") or {}
+        return {
+            "id": it["id"],
+            "title": (m.get("title") if m.get("confidence", 0) >= 0.8 else None) or p["title"],
+            "parsed_title": p["title"],
+            "year": (m.get("year") if m.get("confidence", 0) >= 0.8 else None) or p["year"],
+            "edition": p.get("edition"),
+            "library": it["library"],
+            "dir": it["dir"],
+            "primary": it["primary"],
+            "files": len(it["files"]),
+            "size": it["size"],
+            "added": it["added"],
+            "resolution": it.get("resolution"),
+            "hdr": it.get("hdr"),
+            "duration": it.get("duration"),
+            "status": it["status"],
+            "needs_fix": it["needs_fix"],
+            "issues": [i["code"] for i in it["issues"]],
+            "poster": m.get("poster"),
+            "local_poster": any(FOLDER_ART.match(n) and n.lower().startswith(("poster", "folder", "cover"))
+                                for n in it["folder_files"]),
+            "tmdb_id": m.get("id"),
+            "vote": m.get("vote"),
+            "suggestion": it.get("suggestion"),
+        }

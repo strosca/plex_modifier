@@ -1,0 +1,146 @@
+"""Technische Infos (ffprobe) und Vorschaubilder (ffmpeg) – beides optional."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import queue
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+from typing import Callable, Optional
+
+
+def file_key(path: Path) -> Optional[str]:
+    """Schlüssel, der Umbenennungen überlebt (Inode + Größe + mtime)."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return f"{st.st_dev}:{st.st_ino}:{st.st_size}:{int(st.st_mtime)}"
+
+
+class MediaInfo:
+    def __init__(self, data_dir: Path, enabled: bool = True) -> None:
+        self.ffprobe = shutil.which("ffprobe") if enabled else None
+        self.ffmpeg = shutil.which("ffmpeg") if enabled else None
+        self.cache_path = data_dir / "mediainfo.json"
+        self.thumb_dir = data_dir / "thumbs"
+        self.thumb_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._cache: dict = {}
+        self._dirty = 0
+        self._queue: "queue.Queue[tuple[Path, str]]" = queue.Queue()
+        self._pending: set = set()
+        self.on_update: Optional[Callable[[], None]] = None
+        if self.cache_path.exists():
+            try:
+                self._cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                self._cache = {}
+        if self.ffprobe:
+            for _ in range(2):
+                threading.Thread(target=self._worker, daemon=True).start()
+
+    @property
+    def available(self) -> bool:
+        return bool(self.ffprobe)
+
+    def get(self, path: Path) -> Optional[dict]:
+        key = file_key(path)
+        if key is None:
+            return None
+        with self._lock:
+            info = self._cache.get(key)
+            if info is None and self.ffprobe and key not in self._pending:
+                self._pending.add(key)
+                self._queue.put((path, key))
+        return info
+
+    def pending(self) -> int:
+        return len(self._pending)
+
+    def _worker(self) -> None:
+        while True:
+            path, key = self._queue.get()
+            info = self._probe(path)
+            with self._lock:
+                self._cache[key] = info
+                self._pending.discard(key)
+                self._dirty += 1
+                flush = self._dirty >= 25 or not self._pending
+            if flush:
+                self.flush()
+                if self.on_update:
+                    try:
+                        self.on_update()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+    def flush(self) -> None:
+        with self._lock:
+            if not self._dirty:
+                return
+            data = json.dumps(self._cache)
+            self._dirty = 0
+        tmp = self.cache_path.with_suffix(".tmp")
+        tmp.write_text(data, encoding="utf-8")
+        os.replace(tmp, self.cache_path)
+
+    def _probe(self, path: Path) -> dict:
+        try:
+            out = subprocess.run(
+                [self.ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+                capture_output=True, timeout=60, check=False,
+            )
+            data = json.loads(out.stdout.decode("utf-8", "replace") or "{}")
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return {"error": True}
+        fmt = data.get("format", {})
+        info: dict = {
+            "duration": round(float(fmt.get("duration") or 0)),
+            "bitrate": int(fmt.get("bit_rate") or 0),
+            "title": (fmt.get("tags") or {}).get("title") or (fmt.get("tags") or {}).get("TITLE"),
+            "audio": [], "subs": [],
+        }
+        for st in data.get("streams", []):
+            ctype = st.get("codec_type")
+            lang = (st.get("tags") or {}).get("language")
+            if ctype == "video" and "width" not in info and st.get("disposition", {}).get("attached_pic") != 1:
+                info["width"] = st.get("width")
+                info["height"] = st.get("height")
+                info["vcodec"] = st.get("codec_name")
+                hdr = st.get("color_transfer") in ("smpte2084", "arib-std-b67")
+                info["hdr"] = hdr
+            elif ctype == "audio":
+                info["audio"].append({"lang": lang, "codec": st.get("codec_name"), "ch": st.get("channels")})
+            elif ctype == "subtitle":
+                info["subs"].append(lang or "?")
+        return info
+
+    def thumbnail(self, path: Path, fraction: float, duration: Optional[int]) -> Optional[bytes]:
+        """JPEG-Standbild bei `fraction` der Laufzeit (zur Identifikation unklarer Filme)."""
+        if not self.ffmpeg:
+            return None
+        key = file_key(path) or str(path)
+        name = hashlib.sha1(f"{key}|{fraction:.3f}".encode()).hexdigest() + ".jpg"
+        target = self.thumb_dir / name
+        if target.exists():
+            return target.read_bytes()
+        seek = max(1, int((duration or 0) * fraction)) if duration else int(600 * fraction + 30)
+        try:
+            out = subprocess.run(
+                [self.ffmpeg, "-v", "error", "-ss", str(seek), "-i", str(path), "-frames:v", "1",
+                 "-vf", "scale=480:-2", "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1"],
+                capture_output=True, timeout=45, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if not out.stdout:
+            return None
+        try:
+            target.write_bytes(out.stdout)
+        except OSError:
+            pass
+        return out.stdout
