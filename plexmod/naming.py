@@ -479,8 +479,27 @@ def subtitle_suffix(sub_name: str, video_stem: str) -> str:
     return ("." + ".".join(found)) if found else ""
 
 
+UMLAUT_TO_ASCII = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss"})
+_ASCII_UMLAUT_RE = re.compile(r"(?<![qQ])([AaOoUu])([eE])")
+_TO_UMLAUT = {"a": "ä", "o": "ö", "u": "ü", "A": "Ä", "O": "Ö", "U": "Ü"}
+
+
+def umlaut_variant(title: str) -> Optional[str]:
+    """'Baerenbrueder' -> 'Bärenbrüder' (für die TMDB-Suche). None, wenn es nichts umzuwandeln gibt.
+
+    Wandelt bewusst alle ae/oe/ue um – auch falsche wie in "Michael"; die Variante wird nur
+    zusätzlich gesucht, bewertet wird immer gegen den echten Titel.
+    """
+    if not title or re.search(r"[äöüÄÖÜ]", title):
+        return None
+    out = _ASCII_UMLAUT_RE.sub(lambda m: _TO_UMLAUT[m.group(1)], title)
+    return out if out != title else None
+
+
 def normalize_for_compare(title: str) -> str:
-    t = unicodedata.normalize("NFKD", title or "")
+    # Umlaute als ae/oe/ue: "Bärenbrüder" == "Baerenbrueder"
+    t = unicodedata.normalize("NFC", title or "").translate(UMLAUT_TO_ASCII)
+    t = unicodedata.normalize("NFKD", t)
     t = "".join(c for c in t if not unicodedata.combining(c))
     t = t.lower().replace("&", " and ").replace("ß", "ss")
     t = re.sub(r"^(the|der|die|das|a|an|le|la|les|el)\s+", "", t)
