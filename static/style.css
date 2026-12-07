@@ -194,6 +194,34 @@ main { padding: 10px 28px 60px; }
 .card .t { margin-top: 9px; font-weight: 650; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .s { color: var(--dim); font-size: 12px; margin-top: 1px; display: flex; gap: 6px; }
 
+/* ---------- Bewertungen (IMDb / Rotten Tomatoes) ---------- */
+.rfilter { display: flex; gap: 6px; align-items: center; }
+.rfilter select { width: auto; }
+.rfilter .seg button { font-weight: 700; font-size: 12.5px; padding: 6px 11px; }
+.rps { display: flex; gap: 5px; margin-top: 5px; flex-wrap: wrap; }
+.rp {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums;
+  padding: 1px 7px 1px 2px; border-radius: 6px; background: var(--panel2); border: 1px solid var(--line); color: var(--text);
+  white-space: nowrap; text-decoration: none; opacity: .78;
+}
+.rp b { font-size: 10px; font-weight: 800; padding: 1px 5px; border-radius: 4px; letter-spacing: .02em; }
+.rp.imdb b { background: #f5c518; color: #000; }
+.rp.rt b { background: none; padding: 0 0 0 4px; font-size: 12px; }
+.rp.rt.fresh { color: #ff8a73; }
+.rp.rt.rotten { color: #8ad98a; }
+.rp.on { opacity: 1; border-color: var(--line2); background: var(--panel); box-shadow: 0 0 0 1px rgba(255,255,255,.04) inset; }
+.rp.imdb.on { border-color: rgba(245, 197, 24, .55); }
+.rp.rt.fresh.on { border-color: rgba(250, 50, 10, .55); }
+.rp.rt.rotten.on { border-color: rgba(10, 200, 85, .5); }
+.d-ratings { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.rp.big { opacity: 1; font-size: 15px; padding: 5px 10px 5px 5px; border-radius: 9px; gap: 8px; background: rgba(12,13,17,.6); backdrop-filter: blur(6px); }
+.rp.big b { font-size: 11.5px; padding: 2px 6px; }
+.rp.big.rt b { font-size: 17px; padding: 0 0 0 4px; }
+.rp.big small { font-size: 10.5px; font-weight: 600; color: var(--muted); }
+.rp.big.meta b { color: #fff; font-size: 13px; padding: 3px 7px; }
+.rp.meta.good b { background: #54a72a; } .rp.meta.mid b { background: #d9a400; } .rp.meta.bad b { background: #d23a3a; }
+a.rp:hover { border-color: var(--line2); }
+
 /* ---------- Tabelle ---------- */
 .table-wrap { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--bg2); }
 .table-wrap { overflow-x: auto; overscroll-behavior-x: contain; }
@@ -448,6 +476,13 @@ main { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
   .chips::-webkit-scrollbar { display: none; }
   .chip { flex: none; padding: 6px 12px; }
   .toolbar > .btn.primary { width: 100%; justify-content: center; }
+  .rfilter { flex: 1 1 100%; }
+  .rfilter select { flex: 1; min-width: 0; }
+  .rps { gap: 3px; }
+  .rp { font-size: 10px; gap: 3px; padding: 1px 4px 1px 1px; border-radius: 5px; }
+  .rp b { font-size: 8.5px; padding: 1px 3px; }
+  .rp.rt b { font-size: 10px; padding-left: 2px; }
+  .rp.big { font-size: 14px; }
 
   .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 10px; }
   .card .t { font-size: 12.5px; }

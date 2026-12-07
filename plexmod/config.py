@@ -14,6 +14,7 @@ DEFAULTS = {
     "port": 8787,               # belegt -> nächster freier Port
     "tmdb_api_key": "",         # v3-API-Key oder v4-Read-Access-Token
     "tmdb_language": "de-DE",
+    "omdb_api_key": "",         # für IMDb- und Rotten-Tomatoes-Bewertungen (omdbapi.com)
     "title_language": "local",  # "local" (z.B. deutscher Titel) oder "original"
     "folder_id_tag": "none",    # "none" | "tmdb" | "imdb"
     "use_ffprobe": True,
@@ -24,7 +25,7 @@ DEFAULTS = {
     "trash_dir_name": ".plexmod-trash",
 }
 
-SECRET_KEYS = {"tmdb_api_key", "plex_token", "auth_password"}
+SECRET_KEYS = {"tmdb_api_key", "omdb_api_key", "plex_token", "auth_password"}
 
 MOVIE_DIR_RE = re.compile(r"(movie|film|kino|cinema)", re.I)
 NON_MOVIE_DIR_RE = re.compile(
@@ -75,7 +76,8 @@ class Config:
                 print(f"[config] Konnte {self.path} nicht lesen: {exc}")
         env_map = {
             "PLEXMOD_ROOT": "plex_root", "PLEXMOD_PORT": "port", "PLEXMOD_BIND": "bind",
-            "TMDB_API_KEY": "tmdb_api_key", "PLEX_URL": "plex_url", "PLEX_TOKEN": "plex_token",
+            "TMDB_API_KEY": "tmdb_api_key", "OMDB_API_KEY": "omdb_api_key",
+            "PLEX_URL": "plex_url", "PLEX_TOKEN": "plex_token",
         }
         for env, key in env_map.items():
             if os.environ.get(env):

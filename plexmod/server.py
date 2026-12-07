@@ -22,6 +22,7 @@ from .config import Config
 from .fixer import Fixer, PlanError
 from .mediainfo import MediaInfo
 from .plex import PlexError, refresh_movie_sections
+from .ratings import Ratings
 from .scanner import Scanner
 from .tmdb import Tmdb, TmdbError
 
@@ -33,7 +34,8 @@ class App:
         self.config = Config()
         self.media = MediaInfo(self.config.data_dir, bool(self.config["use_ffprobe"]))
         self.tmdb = Tmdb(self.config.data_dir, self.config)
-        self.scanner = Scanner(self.config, self.media, self.tmdb)
+        self.ratings = Ratings(self.config.data_dir, self.config)
+        self.scanner = Scanner(self.config, self.media, self.tmdb, self.ratings)
         self.fixer = Fixer(self.config, self.scanner)
         self.last_apply = None
 
@@ -49,6 +51,7 @@ class App:
             "ffprobe": bool(self.media.ffprobe),
             "ffmpeg": bool(self.media.ffmpeg),
             "tmdb": self.tmdb.enabled,
+            "ratings": self.ratings.enabled,
             "plex": bool(self.config["plex_url"] and self.config["plex_token"]),
             "version": __version__,
         }
@@ -385,8 +388,12 @@ def api_settings(app: App, req, q, body):
 @route("POST", r"/api/settings")
 def api_settings_save(app: App, req, q, body):
     old_key = app.config["tmdb_api_key"]
+    old_omdb = app.config["omdb_api_key"]
     old_libs = (app.config["plex_root"], list(app.config["libraries"] or []))
     app.config.update(body.get("settings") or {})
+    if app.config["omdb_api_key"] != old_omdb:
+        app.ratings.blocked_until = 0
+        app.scanner.start_ratings()
     if app.config["tmdb_api_key"] != old_key:
         for it in app.scanner.items:
             it.pop("match_failed", None)

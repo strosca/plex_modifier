@@ -68,8 +68,27 @@ const S = {
   version: -1, q: "", filter: "all", pfilter: "all",
   sort: localStorage.getItem("pm.sort") || "title",
   layout: localStorage.getItem("pm.layout") || "grid",
+  rsrc: localStorage.getItem("pm.rsrc") || "imdb",   // Bewertungsquelle für Filter/Sortierung: imdb | rt
+  rmin: "",                                          // Mindestbewertung ("" = alle)
   drawerId: null,
 };
+
+/* Bewertungen: Filterstufen je Quelle */
+const RATING_STEPS = {
+  imdb: [["5", "IMDb ≥ 5"], ["6", "IMDb ≥ 6"], ["7", "IMDb ≥ 7"], ["7.5", "IMDb ≥ 7,5"], ["8", "IMDb ≥ 8"], ["8.5", "IMDb ≥ 8,5"]],
+  rt: [["50", "RT ≥ 50 %"], ["60", "RT ≥ 60 % (frisch)"], ["75", "RT ≥ 75 %"], ["90", "RT ≥ 90 %"]],
+};
+const ratingOf = (it, src = S.rsrc) => (src === "rt" ? it.rt : it.imdb);
+const fmtVotes = (n) => !n ? "" : n >= 1e6 ? `${(n / 1e6).toFixed(1).replace(".", ",")} Mio. Stimmen`
+  : n >= 1e3 ? `${Math.round(n / 1e3)} Tsd. Stimmen` : `${n} Stimmen`;
+
+/* Plaketten: beide Werte, die im Filter gewählte Quelle hervorgehoben */
+function ratingPills(it) {
+  const out = [];
+  if (it.imdb != null) out.push(`<span class="rp imdb ${S.rsrc === "imdb" ? "on" : ""}" title="IMDb ${String(it.imdb).replace(".", ",")}${it.imdb_votes ? " · " + fmtVotes(it.imdb_votes) : ""}"><b>IMDb</b>${it.imdb.toFixed(1).replace(".", ",")}</span>`);
+  if (it.rt != null) out.push(`<span class="rp rt ${it.rt >= 60 ? "fresh" : "rotten"} ${S.rsrc === "rt" ? "on" : ""}" title="Rotten Tomatoes: ${it.rt} % ${it.rt >= 60 ? "frisch" : "faul"}"><b>${it.rt >= 60 ? "🍅" : "🥀"}</b>${it.rt} %</span>`);
+  return out.join("");
+}
 if (!["library", "problems", "duplicates", "history"].includes(S.view)) S.view = "library";
 
 
@@ -119,6 +138,7 @@ function currentPhase() {
   }
   if (md.pending) return { label: "Mediainfos lesen (Auflösung, Laufzeit)", done: md.total - md.pending, total: md.total, unit: "Dateien" };
   if (st.enriching) return { label: "Abgleich mit TMDB (Jahr, Poster)", done: st.enrich_done || 0, total: st.enrich_total || 0, unit: "Filme" };
+  if (st.ratings) return { label: "Bewertungen laden (IMDb, Rotten Tomatoes)", done: st.ratings_done || 0, total: st.ratings_total || 0, unit: "Filme" };
   return null;
 }
 
@@ -139,6 +159,7 @@ function renderProgress() {
   const btn = $("#btn-scan span");
   if (btn) btn.textContent = S.status.scanning ? "Scanne …" : "Scannen";
   if (S.status.error && S.status.error !== S._lastErr) { S._lastErr = S.status.error; toast(S.status.error, "err"); }
+  if (S.status.ratings_note && S.status.ratings_note !== S._lastNote) { S._lastNote = S.status.ratings_note; toast(S.status.ratings_note); }
 }
 
 function renderStats() {
@@ -189,8 +210,10 @@ function filteredItems() {
       case "ok": return !it.needs_fix;
       case "uhd": return it.resolution === "2160p";
       case "dup": return it.issues.includes("duplicate");
-      default: return true;
+      default: break;
     }
+    if (S.rmin) { const r = ratingOf(it); if (r == null || r < +S.rmin) return false; }
+    return true;
   });
   const by = {
     title: (a, b) => (a.title || "").localeCompare(b.title || "", "de", { sensitivity: "base" }),
@@ -199,6 +222,8 @@ function filteredItems() {
     added: (a, b) => b.added - a.added,
     status: (a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status],
     resolution: (a, b) => (RES_RANK[b.resolution] || 0) - (RES_RANK[a.resolution] || 0),
+    rating: (a, b) => (ratingOf(b) ?? -1) - (ratingOf(a) ?? -1)
+      || (S.rsrc === "imdb" ? (b.imdb_votes || 0) - (a.imdb_votes || 0) : 0),
   }[S.sort] || (() => 0);
   return list.sort((a, b) => by(a, b) || (a.title || "").localeCompare(b.title || "", "de"));
 }
@@ -208,9 +233,13 @@ function libraryToolbar() {
   return `<div class="toolbar">
     <div class="search">${I.search}<input id="q" placeholder="Filme durchsuchen …  ( / )" value="${esc(S.q)}"></div>
     <div class="chips">${chips.map(([k, l]) => `<button class="chip ${S.filter === k ? "active" : ""}" data-f="${k}">${l}</button>`).join("")}</div>
+    ${S.caps.ratings ? `<div class="rfilter" title="Nach Bewertung filtern – die gewählte Quelle gilt auch für die Sortierung">
+      <div class="seg rsrc">${[["imdb", "IMDb"], ["rt", "RT"]].map(([k, l]) => `<button data-r="${k}" class="${S.rsrc === k ? "active" : ""}">${l}</button>`).join("")}</div>
+      <select id="rmin"><option value="">Alle Bewertungen</option>${RATING_STEPS[S.rsrc].map(([v, l]) => `<option value="${v}" ${S.rmin === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+    </div>` : `<button class="chip" id="r-setup" title="Bewertungen über die OMDb-API einrichten">★ IMDb / RT einrichten</button>`}
     <div class="spacer"></div>
     <select id="sort">
-      ${[["title", "Titel A–Z"], ["year", "Jahr (neueste)"], ["added", "Zuletzt hinzugefügt"], ["size", "Größe"], ["resolution", "Auflösung"], ["status", "Status"]]
+      ${[["title", "Titel A–Z"], ["year", "Jahr (neueste)"], ["added", "Zuletzt hinzugefügt"], ["size", "Größe"], ["resolution", "Auflösung"], ["status", "Status"], ["rating", `Bewertung (${S.rsrc === "rt" ? "RT" : "IMDb"})`]]
         .map(([k, l]) => `<option value="${k}" ${S.sort === k ? "selected" : ""}>${l}</option>`).join("")}
     </select>
     <div class="seg">
@@ -227,9 +256,17 @@ function renderLibrary(main) {
     q.oninput = debounce(() => { S.q = q.value; renderLibraryResults(); }, 120);
     $$(".chip", main).forEach((c) => c.onclick = () => { S.filter = c.dataset.f; main.innerHTML = ""; renderLibrary(main); });
     $("#sort", main).onchange = (e) => { S.sort = e.target.value; localStorage.setItem("pm.sort", S.sort); renderLibraryResults(); };
-    $$(".seg button", main).forEach((b) => b.onclick = () => {
+    $$(".seg button[data-l]", main).forEach((b) => b.onclick = () => {
       S.layout = b.dataset.l; localStorage.setItem("pm.layout", S.layout); main.innerHTML = ""; renderLibrary(main);
     });
+    $$(".rsrc button", main).forEach((b) => b.onclick = () => {
+      if (S.rsrc === b.dataset.r) return;
+      S.rsrc = b.dataset.r; S.rmin = ""; localStorage.setItem("pm.rsrc", S.rsrc); main.innerHTML = ""; renderLibrary(main);
+    });
+    const rmin = $("#rmin", main);
+    if (rmin) rmin.onchange = () => { S.rmin = rmin.value; renderLibraryResults(); };
+    const rs = $("#r-setup", main);
+    if (rs) rs.onclick = () => openSettings();
   }
   renderLibraryResults();
 }
@@ -244,23 +281,32 @@ function renderLibraryResults() {
       : `<div class="empty-state"><div class="big">📂</div><h3>Keine Filme gefunden</h3><p>Prüfe den Bibliothekspfad in den <a href="#" onclick="openSettings();return false">Einstellungen</a>.</p></div>`;
     return;
   }
-  if (!list.length) { box.innerHTML = `<div class="empty-state"><h3>Keine Treffer</h3><p>Filter oder Suche anpassen.</p></div>`; return; }
+  if (!list.length) {
+    const noRatings = S.rmin && !S.items.some((i) => ratingOf(i) != null);
+    box.innerHTML = `<div class="empty-state"><h3>Keine Treffer</h3><p>${noRatings
+      ? (S.status.ratings ? "Bewertungen werden gerade geladen …" : "Noch keine Bewertungen vorhanden – sie werden nach dem TMDB-Abgleich geladen.")
+      : "Filter oder Suche anpassen."}</p></div>`;
+    return;
+  }
   if (S.layout === "grid") {
     box.innerHTML = `<div class="grid">${list.map((it) => `
       <div class="card" data-id="${it.id}">
         ${posterHTML(it, "poster", true)}
         <div class="t" title="${esc(it.title)}">${esc(it.title || it.primary)}</div>
         <div class="s"><span>${it.year || "–"}</span><span>·</span><span>${fmtSize(it.size)}</span>${it.edition ? `<span>·</span><span>${esc(it.edition)}</span>` : ""}</div>
+        ${it.imdb != null || it.rt != null ? `<div class="rps">${ratingPills(it)}</div>` : ""}
       </div>`).join("")}</div>`;
   } else {
     box.innerHTML = `<div class="table-wrap"><table>
-      <thead><tr><th></th><th>Titel</th><th>Jahr</th><th class="hide-m">Auflösung</th><th class="hide-m">Laufzeit</th><th>Größe</th><th class="hide-m">Pfad</th><th class="hide-m">Probleme</th></tr></thead>
+      <thead><tr><th></th><th>Titel</th><th>Jahr</th><th class="hide-m">Auflösung</th><th class="hide-m">Laufzeit</th><th class="${S.rsrc === "imdb" ? "" : "hide-m"}">IMDb</th><th class="${S.rsrc === "rt" ? "" : "hide-m"}">RT</th><th>Größe</th><th class="hide-m">Pfad</th><th class="hide-m">Probleme</th></tr></thead>
       <tbody>${list.map((it) => `<tr data-id="${it.id}">
         <td><span class="sdot ${it.status}"></span></td>
         <td><b>${esc(it.title || it.primary)}</b>${it.edition ? ` <span class="dim">· ${esc(it.edition)}</span>` : ""}</td>
         <td>${it.year || '<span class="dim">–</span>'}</td>
         <td class="hide-m">${esc(it.resolution || "")}${it.hdr ? ' <span class="tag">HDR</span>' : ""}</td>
         <td class="dim hide-m">${fmtDur(it.duration)}</td>
+        <td class="${S.rsrc === "imdb" ? "" : "hide-m"}">${it.imdb != null ? `<span class="rp imdb ${S.rsrc === "imdb" ? "on" : ""}"><b>IMDb</b>${it.imdb.toFixed(1).replace(".", ",")}</span>` : '<span class="dim">–</span>'}</td>
+        <td class="${S.rsrc === "rt" ? "" : "hide-m"}">${it.rt != null ? `<span class="rp rt ${it.rt >= 60 ? "fresh" : "rotten"} ${S.rsrc === "rt" ? "on" : ""}"><b>${it.rt >= 60 ? "🍅" : "🥀"}</b>${it.rt} %</span>` : '<span class="dim">–</span>'}</td>
         <td>${fmtSize(it.size)}</td>
         <td class="path hide-m" title="${esc(it.dir ? it.dir + "/" + it.primary : it.primary)}">${esc(it.dir ? it.dir + "/" + it.primary : it.primary)}</td>
         <td class="hide-m"><div class="tags">${issueTags(it.issues, true)}</div></td></tr>`).join("")}</tbody></table></div>`;
@@ -555,7 +601,12 @@ async function openDetail(id) {
       <div class="info">
         <h2>${esc(d.title || d.primary)}</h2>
         <div class="muted">${[d.year, d.edition, fmtDur(d.duration), d.resolution, fmtSize(d.size)].filter(Boolean).map(esc).join("  ·  ")}</div>
-        ${m.id ? `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${m.vote ? `<span class="tag">★ ${Number(m.vote).toFixed(1)}</span>` : ""}
+        ${d.imdb != null || d.rt != null ? `<div class="d-ratings">
+          ${d.imdb != null ? `<a class="rp big imdb" href="https://www.imdb.com/title/${esc(d.imdb_id)}/" target="_blank" rel="noopener"><b>IMDb</b>${d.imdb.toFixed(1).replace(".", ",")}<small>${fmtVotes(d.imdb_votes)}</small></a>` : ""}
+          ${d.rt != null ? `<a class="rp big rt ${d.rt >= 60 ? "fresh" : "rotten"}" href="https://www.rottentomatoes.com/search?search=${encodeURIComponent((m.original_title || d.title || ""))}" target="_blank" rel="noopener"><b>${d.rt >= 60 ? "🍅" : "🥀"}</b>${d.rt} %<small>Rotten Tomatoes</small></a>` : ""}
+          ${d.metascore != null ? `<span class="rp big meta ${d.metascore >= 61 ? "good" : d.metascore >= 40 ? "mid" : "bad"}"><b>${d.metascore}</b><small>Metascore</small></span>` : ""}
+        </div>` : ""}
+        ${m.id ? `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${m.vote ? `<span class="tag">TMDB ★ ${Number(m.vote).toFixed(1)}</span>` : ""}
           <a class="tag" href="https://www.themoviedb.org/movie/${m.id}" target="_blank" rel="noopener">TMDB ${I.ext}</a>
           ${m.original_title && m.original_title !== m.title ? `<span class="tag">${esc(m.original_title)}</span>` : ""}</div>` : ""}
       </div>
@@ -985,6 +1036,8 @@ async function openSettings() {
         <div class="full"><label>Film-Bibliotheken manuell (eine pro Zeile, optional)</label><textarea id="s-libraries" rows="2" placeholder="/Plex/Filme">${esc((s.libraries || []).join("\n"))}</textarea></div>
         <div class="full"><label>TMDB API-Key oder Read-Access-Token</label><input id="s-tmdb_api_key" type="password" value="${esc(s.tmdb_api_key)}" placeholder="kostenlos auf themoviedb.org">
           <div class="help">Für Online-Suche, Poster, Duplikat-Erkennung über verschiedene Schreibweisen. <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Key beantragen</a></div></div>
+        <div class="full"><label>OMDb API-Key (für IMDb- und Rotten-Tomatoes-Bewertungen)</label><input id="s-omdb_api_key" type="password" value="${esc(s.omdb_api_key || "")}" placeholder="optional · kostenlos auf omdbapi.com">
+          <div class="help">TMDB liefert diese Bewertungen nicht. Der kostenlose Key erlaubt 1000 Abfragen pro Tag; Bewertungen werden 30 Tage gespeichert. <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">Key beantragen</a> (Typ „FREE“, kommt per E-Mail – dort den Link zum Aktivieren anklicken).</div></div>
         <div><label>TMDB-Sprache</label><select id="s-tmdb_language">${["de-DE", "de-AT", "de-CH", "en-US", "en-GB", "fr-FR", "es-ES", "it-IT"].map((l) => `<option ${s.tmdb_language === l ? "selected" : ""}>${l}</option>`).join("")}</select></div>
         <div><label>Titel für Ordnernamen</label><select id="s-title_language">
           <option value="local" ${s.title_language === "local" ? "selected" : ""}>TMDB-Titel (Sprache oben)</option>
@@ -1014,7 +1067,7 @@ async function openSettings() {
     } catch (e) { toast(e.message, "err"); }
   };
   $("#s-save").onclick = async () => {
-    const keys = ["plex_root", "libraries", "tmdb_api_key", "tmdb_language", "title_language", "folder_id_tag", "plex_url", "plex_token", "auth_user", "auth_password", "port"];
+    const keys = ["plex_root", "libraries", "tmdb_api_key", "omdb_api_key", "tmdb_language", "title_language", "folder_id_tag", "plex_url", "plex_token", "auth_user", "auth_password", "port"];
     const out = {};
     keys.forEach((k) => out[k] = $("#s-" + k).value);
     out.use_ffprobe = $("#s-use_ffprobe").value === "1";

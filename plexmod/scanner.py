@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import naming as N
+from .ratings import LimitReached, RatingsError
 from .tmdb import TmdbError
 
 SYSTEM_DIRS = {"@eadir", "$recycle.bin", "lost+found", "system volume information", ".trash",
@@ -71,7 +72,9 @@ def _height_label(h: Optional[int]) -> Optional[str]:
 
 
 class Scanner:
-    def __init__(self, config, mediainfo, tmdb) -> None:
+    def __init__(self, config, mediainfo, tmdb, ratings=None) -> None:
+        self.ratings = ratings
+        self._ratings_thread: Optional[threading.Thread] = None
         self.config = config
         self.media = mediainfo
         self.tmdb = tmdb
@@ -537,6 +540,8 @@ class Scanner:
         it["issues"] = [{"code": c, "severity": ISSUE_TEXT[c][0], "text": ISSUE_TEXT[c][1]} for c in seen]
         self._set_status(it)
         it["suggestion"] = self.suggest(it)
+        r = self.ratings.cached(self._imdb_id(it)) if self.ratings else None
+        it["ratings"] = r
 
     @staticmethod
     def _set_status(it: dict) -> None:
@@ -688,6 +693,84 @@ class Scanner:
                 self.status.update(enriching=False, message="")
                 self.version += 1
             self.tmdb.flush()
+        if not self._enrich_cancel.is_set():
+            self.start_ratings()
+
+    # ------------------------------------------------------------------ IMDb / Rotten Tomatoes
+    @staticmethod
+    def _sure_match(it: dict) -> Optional[dict]:
+        """TMDB-Treffer, der sicher genug ist, um ihm Bewertungen zuzuordnen."""
+        m = it.get("match")
+        if not m or m.get("ambiguous"):
+            return None
+        return m if (m.get("confidence", 0) >= 0.8 or it["parsed"].get("tmdb")) else None
+
+    def _imdb_id(self, it: dict) -> Optional[str]:
+        if it["parsed"].get("imdb"):
+            return it["parsed"]["imdb"]
+        m = self._sure_match(it)
+        return m.get("imdb_id") if m else None
+
+    def start_ratings(self) -> None:
+        if not self.ratings or not self.ratings.enabled:
+            return
+        if self._ratings_thread and self._ratings_thread.is_alive():
+            return
+        self._ratings_thread = threading.Thread(target=self._ratings_run, daemon=True)
+        self._ratings_thread.start()
+
+    def _ratings_run(self) -> None:
+        with self.lock:
+            cands = [it for it in self.items if self._sure_match(it) or it["parsed"].get("imdb")]
+        todo = []
+        for it in cands:
+            imdb = self._imdb_id(it)
+            if not imdb:
+                m = self._sure_match(it)
+                try:  # IMDb-ID steht in den TMDB-Details (einmalig, danach im Cache)
+                    imdb = self.tmdb.details(int(m["id"])).get("imdb_id")
+                except (TmdbError, ValueError, TypeError, KeyError):
+                    imdb = None
+                if imdb:
+                    with self.lock:
+                        m["imdb_id"] = imdb
+            if imdb and self.ratings.needs_fetch(imdb):
+                todo.append((it, imdb))
+        self.tmdb.flush()
+        with self.lock:
+            # bereits bekannte Bewertungen sofort anzeigen
+            for it in cands:
+                it["ratings"] = self.ratings.cached(self._imdb_id(it))
+            self.version += 1
+            self.status.update(ratings=bool(todo), ratings_done=0, ratings_total=len(todo), ratings_note=None)
+        done = 0
+        try:
+            for it, imdb in todo:
+                if self._enrich_cancel.is_set():
+                    break
+                try:
+                    r = self.ratings.fetch(imdb)
+                except LimitReached as exc:
+                    with self.lock:
+                        self.status["ratings_note"] = str(exc)
+                    break
+                except RatingsError as exc:
+                    with self.lock:
+                        self.status["error"] = str(exc)
+                    break
+                done += 1
+                with self.lock:
+                    it["ratings"] = r
+                    self.status["ratings_done"] = done
+                    if done % 20 == 0:
+                        self.version += 1
+                if done % 50 == 0:
+                    self.ratings.flush()
+        finally:
+            self.ratings.flush()
+            with self.lock:
+                self.status["ratings"] = False
+                self.version += 1
 
     def _enrich_pass(self, todo: list) -> bool:
         """Ein Abgleich-Durchlauf. False = abgebrochen (Fehler oder Reset)."""
@@ -795,5 +878,10 @@ class Scanner:
             "tmdb_id": m.get("id"),
             "vote": m.get("vote"),
             "ambiguous": m.get("ambiguous"),
+            "imdb_id": (m.get("imdb_id") if not m.get("ambiguous") else None) or p.get("imdb"),
+            "imdb": (it.get("ratings") or {}).get("imdb"),
+            "imdb_votes": (it.get("ratings") or {}).get("imdb_votes"),
+            "rt": (it.get("ratings") or {}).get("rt"),
+            "metascore": (it.get("ratings") or {}).get("metascore"),
             "suggestion": it.get("suggestion"),
         }
