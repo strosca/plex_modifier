@@ -54,12 +54,22 @@ class MediaInfo:
         with self._lock:
             info = self._cache.get(key)
             if info is None and self.ffprobe and key not in self._pending:
+                if not self._pending:
+                    self.batch_total = 0  # neue Runde -> Zähler zurücksetzen
                 self._pending.add(key)
+                self.batch_total += 1
                 self._queue.put((path, key))
         return info
 
+    batch_total = 0
+
     def pending(self) -> int:
         return len(self._pending)
+
+    def progress(self) -> dict:
+        with self._lock:
+            pend = len(self._pending)
+            return {"pending": pend, "total": self.batch_total if pend else 0}
 
     def _worker(self) -> None:
         while True:

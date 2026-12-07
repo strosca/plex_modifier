@@ -154,14 +154,14 @@ def api_state(app: App, req, q, body):
         items = [sc.summary(i) for i in sc.items]
         return {"version": sc.version, "status": dict(sc.status), "stats": sc.stats(), "items": items,
                 "duplicates": sc.duplicates, "empty_dirs": sc.empty_dirs,
-                "capabilities": app.capabilities(), "media_pending": app.media.pending()}
+                "capabilities": app.capabilities(), "media_pending": app.media.pending(), "media": app.media.progress()}
 
 
 @route("GET", r"/api/status")
 def api_status(app: App, req, q, body):
     sc = app.scanner
     with sc.lock:
-        return {"version": sc.version, "status": dict(sc.status), "media_pending": app.media.pending()}
+        return {"version": sc.version, "status": dict(sc.status), "media_pending": app.media.pending(), "media": app.media.progress()}
 
 
 @route("POST", r"/api/scan")

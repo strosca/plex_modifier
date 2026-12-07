@@ -76,14 +76,14 @@ async function loadState() {
   const d = await api("/api/state");
   S.items = d.items; S.byId = Object.fromEntries(d.items.map((i) => [i.id, i]));
   S.stats = d.stats; S.dups = d.duplicates; S.empty = d.empty_dirs; S.caps = d.capabilities;
-  S.status = d.status; S.version = d.version;
+  S.status = d.status; S.version = d.version; S.media = d.media || {};
   render();
 }
 
 async function poll() {
   try {
     const d = await api("/api/status");
-    S.status = d.status;
+    S.status = d.status; S.media = d.media || {};
     renderProgress();
     if (d.version !== S.version) {
       const keepScroll = window.scrollY;
@@ -109,11 +109,34 @@ function render() {
   else if (S.view === "history") renderHistory(main);
 }
 
+/* Aktuelle Phase für den Ladebalken: Ordner einlesen > Mediainfos > TMDB */
+function currentPhase() {
+  const st = S.status, md = S.media || {};
+  if (st.scanning) {
+    if (st.message === "Auswerten") return { label: "Bibliothek auswerten …", done: null, total: null };
+    return { label: "Ordner einlesen", done: st.progress, total: st.total, unit: "Einträge" };
+  }
+  if (md.pending) return { label: "Mediainfos lesen (Auflösung, Laufzeit)", done: md.total - md.pending, total: md.total, unit: "Dateien" };
+  if (st.enriching) return { label: "Abgleich mit TMDB (Jahr, Poster)", done: st.enrich_done || 0, total: st.enrich_total || 0, unit: "Filme" };
+  return null;
+}
+
 function renderProgress() {
-  const busy = S.status.scanning || S.status.enriching;
-  $("#progress").classList.toggle("on", !!busy);
+  const ph = currentPhase();
+  const bar = $("#scanbar");
+  bar.classList.toggle("on", !!ph);
+  if (ph) {
+    const known = ph.total != null && ph.total > 0;
+    const pct = known ? Math.min(100, Math.round((ph.done / ph.total) * 100)) : 0;
+    $("#sb-label").textContent = ph.label;
+    $("#sb-count").textContent = known ? `${ph.done} / ${ph.total} ${ph.unit}` : "";
+    $("#sb-pct").textContent = known ? `${pct} %` : "";
+    const fill = $("#sb-fill");
+    fill.classList.toggle("indet", !known);
+    fill.style.width = known ? `${pct}%` : "";
+  }
   const btn = $("#btn-scan span");
-  if (btn) btn.textContent = S.status.scanning ? "Scanne …" : S.status.enriching ? "TMDB …" : "Scannen";
+  if (btn) btn.textContent = S.status.scanning ? "Scanne …" : "Scannen";
   if (S.status.error && S.status.error !== S._lastErr) { S._lastErr = S.status.error; toast(S.status.error, "err"); }
 }
 
@@ -299,6 +322,20 @@ function renderProblems(main) {
   });
 }
 
+/* Begründung eines Vorschlags: Quelle, Sicherheit, Jahr, Laufzeit */
+function whyTags(sg) {
+  if (sg.source !== "tmdb") return `<span class="tag">aus dem Dateinamen</span>`;
+  const out = [`<span class="tag ${sg.confidence >= 0.9 ? "ok" : "warn"}">TMDB ${Math.round(sg.confidence * 100)} %</span>`];
+  out.push(sg.year_from_name ? `<span class="tag ok">Jahr aus Name bestätigt</span>` : `<span class="tag">Jahr von TMDB</span>`);
+  if (sg.file_minutes && sg.tmdb_runtime) {
+    const diff = Math.abs(sg.file_minutes - sg.tmdb_runtime);
+    out.push(`<span class="tag ${diff <= 5 ? "ok" : diff <= 12 ? "warn" : "error"}">⏱ Datei ${sg.file_minutes} / TMDB ${sg.tmdb_runtime} min</span>`);
+  } else if (!sg.year_from_name) {
+    out.push(`<span class="tag warn">Laufzeit nicht geprüft</span>`);
+  }
+  return out.join("");
+}
+
 function problemRow(it) {
   const cur = it.dir ? `${it.dir}/${it.primary}` : it.primary;
   const s = it.suggestion;
@@ -309,7 +346,9 @@ function problemRow(it) {
         ${it.year ? `<span class="dim">${it.year}</span>` : ""}<div class="tags">${issueTags(it.issues)}</div></div>
       <div class="rename"><span class="from">${esc(cur)}</span>
         ${s && s.conflict ? `<span class="note warn">„${esc(s.folder)}“ existiert bereits – vermutlich ein Duplikat. <a href="#duplicates">Duplikate prüfen</a></span>`
-          : s ? `<span class="to">${esc(s.folder)}/</span>` : `<span class="note">Kein sicherer Vorschlag – bitte identifizieren.</span>`}</div>
+          : s ? `<span class="to">${esc(s.folder)}/</span><span class="tags" style="margin-top:4px">${whyTags(s)}</span>`
+          : it.ambiguous ? `<span class="note warn">Mehrere Filme passen: ${it.ambiguous.map((a) => `${esc(a.title)} (${a.year || "?"})`).join(", ")} – bitte auswählen.</span>`
+          : `<span class="note">Kein sicherer Vorschlag – bitte identifizieren.</span>`}</div>
     </div>
     <div class="acts">
       ${s && !s.conflict && it.needs_fix ? `<button class="btn small p-quick" title="${s.source === "tmdb" ? `TMDB-Treffer (${Math.round(s.confidence * 100)} %)` : "Aus dem Dateinamen abgeleitet"}">${I.check} Übernehmen</button>` : ""}
@@ -776,7 +815,8 @@ async function openAutofix() {
         <td class="cb">${p.status === "ready" || p.status === "check" ? `<input type="checkbox" class="afcb" value="${p.id}" ${p.status === "ready" ? "checked" : ""}>` : ""}</td>
         <td style="width:90px"><span class="tag ${stLabel[p.status][0]}">${stLabel[p.status][1]}</span></td>
         <td><div class="rename" style="margin:0"><span class="from">${esc(p.from)}</span>${p.to ? `<span class="to">${esc(p.to)}/</span>` : ""}</div>
-          ${p.reason ? `<div class="dim" style="font-size:12px;margin-top:3px">${esc(p.reason)}${p.suggestion && p.suggestion.source === "tmdb" ? ` · TMDB ${Math.round(p.suggestion.confidence * 100)} %` : ""}</div>` : ""}</td>
+          ${p.reason ? `<div class="dim" style="font-size:12px;margin-top:3px">${esc(p.reason)}</div>` : ""}
+          ${p.suggestion ? `<div class="tags" style="margin-top:4px">${whyTags(p.suggestion)}</div>` : ""}</td>
         <td style="width:110px;text-align:right"><button class="btn small ghost" data-edit="${p.id}">${I.edit} Anpassen</button></td></tr>`).join("")}</tbody></table></div>`}
     </div>
     <div class="m-foot"><span class="dim" style="font-size:12.5px">Vorhandene Dateien werden nie überschrieben. Alles ist rückgängig machbar.</span><div class="spacer"></div>
@@ -869,7 +909,7 @@ function toast(msg, type = "", action = null) {
 
 /* ================================================================== Init */
 $$("#tabs button").forEach((b) => b.onclick = () => go(b.dataset.view));
-$("#btn-scan").onclick = async () => { try { await api("/api/scan", {}); S.status.scanning = true; renderProgress(); } catch (e) { toast(e.message, "err"); } };
+$("#btn-scan").onclick = async () => { try { await api("/api/scan", {}); S.status.scanning = true; S.status.progress = 0; S.status.total = 0; renderProgress(); } catch (e) { toast(e.message, "err"); } };
 $("#btn-autofix").onclick = openAutofix;
 $("#btn-settings").onclick = openSettings;
 $("#scrim").onclick = closeDrawer;
@@ -888,4 +928,8 @@ document.addEventListener("keydown", (e) => {
 });
 
 loadState().then(() => { if (/^#(item=|identify=|autofix$|settings$)/.test(location.hash)) handleHash(); }).catch((e) => toast(e.message, "err"));
-setInterval(poll, 2500);
+(function pollLoop() {
+  // während eines Scans häufiger nachfragen, damit der Balken flüssig läuft
+  const busy = !!currentPhase();
+  setTimeout(async () => { await poll(); pollLoop(); }, busy ? 700 : 2500);
+})();

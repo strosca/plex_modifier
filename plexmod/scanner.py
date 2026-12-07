@@ -25,7 +25,7 @@ ISSUE_TEXT = {
     "loose_file": ("error", "Datei liegt lose im Bibliotheksordner – Plex erwartet einen eigenen Ordner pro Film."),
     "shared_folder": ("error", "Mehrere verschiedene Filme liegen im selben Ordner."),
     "folder_format": ("error", "Ordnername entspricht nicht dem Muster „Titel (Jahr)“."),
-    "no_year": ("error", "Kein Erscheinungsjahr erkennbar."),
+    "no_year": ("error", "Erscheinungsjahr fehlt im Namen – Plex erwartet „Titel (Jahr)“."),
     "unclear": ("error", "Titel ist nicht erkennbar – bitte manuell zuordnen."),
     "release_junk": ("warn", "Release-Tags im Namen (z.B. 1080p, x264, German)."),
     "file_mismatch": ("warn", "Dateiname passt nicht zum Ordnernamen."),
@@ -144,8 +144,16 @@ class Scanner:
     def _scan(self) -> None:
         t0 = time.time()
         roots = self.config.library_roots()
+        # Fortschritt = Anzahl der Einträge direkt im Bibliotheksordner (meist ein Ordner pro Film)
+        total = 0
+        for lib in roots:
+            try:
+                with os.scandir(lib) as entries:
+                    total += sum(1 for _ in entries)
+            except OSError:
+                pass
         with self.lock:
-            self.status.update(progress=0, message="Scanne Ordner …")
+            self.status.update(progress=0, total=max(total, 1), message="Ordner einlesen")
         items: list[dict] = []
         empty: list[dict] = []
         if not roots:
@@ -155,6 +163,8 @@ class Scanner:
         for lib in roots:
             excl = self.config.excluded_top_dirs(lib)
             self._walk(lib, lib, excl, items, empty)
+        with self.lock:
+            self.status.update(progress=self.status["total"], message="Auswerten")
 
         # Matches aus vorherigem Scan übernehmen (TMDB-Anreicherung)
         with self.lock:
@@ -206,6 +216,9 @@ class Scanner:
         for sd in sorted(subdirs):
             if self._walk(lib, sd, excl, items, empty):
                 child_video = True
+            if d == lib:
+                with self.lock:
+                    self.status["progress"] += 1
 
         videos, subs, images, nfos, txts, junk = [], [], [], [], [], []
         for name, size, mtime in files:
@@ -444,7 +457,13 @@ class Scanner:
             codes.append("shared_folder")
         if it["owns_folder"]:
             fprobs = N.check_folder_name(it["folder_name"])
-            codes.extend(fprobs)
+            fp = it["folder_parse"]
+            year_only = fprobs == ["folder_format"] and fp and not fp["year"] and \
+                not N.is_unclear_title(fp["title"])
+            if year_only:
+                codes.append("no_year")  # Ordner ist nur wegen des fehlenden Jahres falsch
+            else:
+                codes.extend(fprobs)
             if not fprobs:
                 for f in it["files"]:
                     if N.check_file_name(f["name"], it["folder_name"]):
@@ -465,8 +484,8 @@ class Scanner:
             codes.append("release_junk")
         if N.is_unclear_title(p["title"]):
             codes.append("unclear")
-        elif not p["year"] and not (it.get("match") and it["match"].get("confidence", 0) >= 0.9):
-            codes.append("no_year")
+        elif not p["year"]:
+            codes.append("no_year")  # auch mit TMDB-Treffer: das Jahr muss in den Namen
         m = it.get("match")
         if m and p.get("tmdb") and str(m.get("id")) != str(p["tmdb"]):
             codes.append("id_mismatch")
@@ -497,7 +516,10 @@ class Scanner:
                 title = p["title"]
             sugg = {"title": title, "year": m["year"], "edition": p.get("edition"),
                     "tmdb_id": m.get("id"), "imdb_id": m.get("imdb_id"), "source": "tmdb",
-                    "confidence": m["confidence"]}
+                    "confidence": m["confidence"],
+                    "year_from_name": bool(p["year"]),
+                    "tmdb_runtime": m.get("runtime"),
+                    "file_minutes": round(it["duration"] / 60) if it.get("duration") else None}
             if p["year"] and abs(p["year"] - m["year"]) > 1:
                 sugg["confidence"] = min(sugg["confidence"], 0.6)
         elif p["title"] and p["year"] and not N.is_unclear_title(p["title"]):
@@ -585,12 +607,16 @@ class Scanner:
     def _enrich(self) -> None:
         with self.lock:
             todo = [it for it in self.items if not it.get("match") and not it.get("match_failed")]
-            self.status.update(enriching=True, message=f"TMDB-Abgleich: 0/{len(todo)}")
+            self.status.update(enriching=True, enrich_done=0, enrich_total=len(todo),
+                               message=f"TMDB-Abgleich: 0/{len(todo)}")
         done = 0
         try:
             for it in todo:
                 p = it["parsed"]
                 if N.is_unclear_title(p["title"]) and not p.get("tmdb"):
+                    done += 1
+                    with self.lock:
+                        self.status["enrich_done"] = done
                     continue
                 try:
                     m = self.tmdb.best_match(p["title"], p["year"], p.get("tmdb"),
@@ -609,6 +635,7 @@ class Scanner:
                     self._evaluate(it)
                     done += 1
                     self.status["message"] = f"TMDB-Abgleich: {done}/{len(todo)}"
+                    self.status["enrich_done"] = done
                     if done % 20 == 0:
                         self.duplicates = self._find_duplicates(self.items)
                         self.version += 1
@@ -670,5 +697,6 @@ class Scanner:
                                 for n in it["folder_files"]),
             "tmdb_id": m.get("id"),
             "vote": m.get("vote"),
+            "ambiguous": m.get("ambiguous"),
             "suggestion": it.get("suggestion"),
         }

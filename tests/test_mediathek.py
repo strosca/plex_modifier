@@ -113,6 +113,29 @@ class TruncatedTmdbTest(unittest.TestCase):
         self.assertEqual(m["id"], 1)
         self.assertGreaterEqual(m["confidence"], 0.8)
 
+    def test_ambiguous_title(self):
+        from plexmod.tmdb import Tmdb
+
+        class Cfg(dict):
+            def __getitem__(self, k):
+                return self.get(k)
+
+        movies = {
+            12230: {"id": 12230, "title": "101 Dalmatiner", "original_title": "One Hundred and One Dalmatians",
+                    "release_date": "1961-01-25", "popularity": 30, "runtime": 79},
+            11674: {"id": 11674, "title": "101 Dalmatiner", "original_title": "101 Dalmatians",
+                    "release_date": "1996-11-27", "popularity": 25, "runtime": 103},
+        }
+        t = Tmdb(Path(tempfile.mkdtemp()), Cfg(tmdb_api_key="x", tmdb_language="de-DE"))
+        t._request = lambda path, params: (movies[int(path.split("/")[-1])] if path.startswith("/movie/")
+                                           else {"results": list(movies.values())})
+        m = t.best_match("101 Dalmatiner", None)
+        self.assertLess(m["confidence"], 0.8)       # ohne Laufzeit: mehrdeutig -> nicht automatisch
+        self.assertEqual(len(m["ambiguous"]), 2)
+        m = t.best_match("101 Dalmatiner", None, duration=103 * 60)
+        self.assertEqual(m["id"], 11674)            # Laufzeit entscheidet
+        self.assertGreaterEqual(m["confidence"], 0.8)
+
 
 if __name__ == "__main__":
     unittest.main()

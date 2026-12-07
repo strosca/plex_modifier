@@ -218,7 +218,13 @@ class Tmdb:
                     diff_min = abs(duration / 60 - r["runtime"])
                     sim += 0.1 if diff_min <= 5 else (0.0 if diff_min <= 12 else -0.15)
             rescored.append((sim, r))
-        best_score, best = max(rescored, key=lambda x: x[0])
+        rescored.sort(key=lambda x: -x[0])
+        best_score, best = rescored[0]
         out = dict(best)
+        # Mehrdeutig? (z.B. "101 Dalmatiner" 1961 und 1996) -> nicht automatisch übernehmen
+        if not year and len(rescored) > 1 and rescored[1][0] >= best_score - 0.06 and rescored[1][0] >= 0.7:
+            best_score = min(best_score, 0.7)
+            out["ambiguous"] = [{"id": r["id"], "title": r["title"], "year": r["year"]}
+                                for _, r in rescored[:4]]
         out["confidence"] = round(max(0.0, min(1.0, best_score)), 3)
         return out
