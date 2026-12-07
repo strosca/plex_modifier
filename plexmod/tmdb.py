@@ -88,6 +88,13 @@ class Tmdb:
             self._dirty = True
         return val
 
+    def clear(self) -> None:
+        """Zwischengespeicherte Suchergebnisse verwerfen (z.B. nach Logik-Updates)."""
+        with self._lock:
+            self._cache = {}
+            self._dirty = True
+        self.flush()
+
     def flush(self) -> None:
         with self._lock:
             if not self._dirty:

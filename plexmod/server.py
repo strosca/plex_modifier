@@ -166,8 +166,14 @@ def api_status(app: App, req, q, body):
 
 @route("POST", r"/api/scan")
 def api_scan(app: App, req, q, body):
-    for it in app.scanner.items:
-        it.pop("match_failed", None)
+    full = bool(body.get("full"))
+    with app.scanner.lock:
+        for it in app.scanner.items:
+            it.pop("match_failed", None)
+            if full:  # alte Zuordnungen verwerfen -> mit aktueller Logik neu bewerten
+                it.pop("match", None)
+    if full:
+        app.tmdb.clear()
     app.scanner.start_scan()
     return {"ok": True}
 

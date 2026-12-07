@@ -874,9 +874,20 @@ async function openSettings() {
         <div><label>Login-Passwort</label><input id="s-auth_password" type="password" value="${esc(s.auth_password)}" autocomplete="new-password"></div>
         <div><label>Port</label><input id="s-port" value="${esc(s.port)}"><div class="help">Wirkt nach Neustart; belegt → nächster freier.</div></div>
         <div><label>Datenverzeichnis</label><input value="${esc(d.data_dir)}" disabled></div>
+        <div class="full"><label>Neu abgleichen</label>
+          <button class="btn" id="s-full">${I.undo} Alles neu abgleichen (TMDB-Zuordnungen &amp; Cache verwerfen)</button>
+          <div class="help">Normales „Scannen“ liest die Ordner neu, behält aber gefundene TMDB-Treffer. Das hier bewertet alle Filme von Grund auf neu – sinnvoll nach einem Update. Mediainfos bleiben erhalten.</div></div>
       </div>
     </div>
     <div class="m-foot"><div class="spacer"></div><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="s-save">Speichern</button></div>`, true);
+  $("#s-full").onclick = async () => {
+    try {
+      await api("/api/scan", { full: true });
+      closeModal();
+      S.status.scanning = true; S.status.progress = 0; S.status.total = 0; renderProgress();
+      toast("Kompletter Neu-Abgleich gestartet", "ok");
+    } catch (e) { toast(e.message, "err"); }
+  };
   $("#s-save").onclick = async () => {
     const keys = ["plex_root", "libraries", "tmdb_api_key", "tmdb_language", "title_language", "folder_id_tag", "plex_url", "plex_token", "auth_user", "auth_password", "port"];
     const out = {};
