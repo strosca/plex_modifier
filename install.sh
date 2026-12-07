@@ -131,13 +131,27 @@ WantedBy=multi-user.target
 UNIT
 
 systemctl daemon-reload
+systemctl stop "$SERVICE" 2>/dev/null || true
+# Alte, von Hand gestartete Instanzen beenden – sonst blockieren sie den Port
+# und der Dienst müsste auf einen anderen ausweichen.
+STALE="$(pgrep -f -- '-m plexmod' | grep -vx "$$" || true)"
+if [[ -n "$STALE" ]]; then
+  c_warn "Beende alte Plex-Modifier-Instanz(en): $(echo $STALE | tr '
+' ' ')"
+  kill $STALE 2>/dev/null || true
+  for _ in $(seq 1 10); do
+    pgrep -f -- '-m plexmod' | grep -vx "$$" >/dev/null || break
+    sleep 0.5
+  done
+  kill -9 $(pgrep -f -- '-m plexmod' | grep -vx "$$") 2>/dev/null || true
+fi
 rm -f "$DATA_DIR/port"
 systemctl enable "$SERVICE" >/dev/null 2>&1
-systemctl restart "$SERVICE"
+systemctl start "$SERVICE"
 c_ok "Dienst $SERVICE gestartet"
 
-# Port abwarten (falls belegt, nimmt der Dienst den nächsten freien)
-for _ in $(seq 1 20); do
+# Port abwarten (der Dienst wartet bis zu 20 s auf den eingestellten Port)
+for _ in $(seq 1 60); do
   [[ -s "$DATA_DIR/port" ]] && break
   sleep 0.5
 done

@@ -10,6 +10,7 @@ import os
 import re
 import socket
 import threading
+import time
 import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -527,14 +528,31 @@ class Handler(BaseHTTPRequestHandler):
         self._handle("POST")
 
 
-def _find_port(bind: str, start: int) -> int:
-    for port in range(start, start + 100):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind((bind if bind != "0.0.0.0" else "", port))
-                return port
-            except OSError:
-                continue
+def _port_free(bind: str, port: int) -> bool:
+    # SO_REUSEADDR wie beim echten Server: Verbindungen im TIME_WAIT (nach einem
+    # Neustart) zählen nicht als belegt.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((bind if bind != "0.0.0.0" else "", port))
+            return True
+        except OSError:
+            return False
+
+
+def _find_port(bind: str, start: int, wait: float = 20.0) -> int:
+    # Erst eine Weile auf den eingestellten Port warten (alter Prozess beendet sich
+    # evtl. noch), damit die Adresse stabil bleibt. Nur im Notfall ausweichen.
+    deadline = time.monotonic() + wait
+    while True:
+        if _port_free(bind, start):
+            return start
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(1)
+    for port in range(start + 1, start + 100):
+        if _port_free(bind, port):
+            return port
     raise SystemExit("Kein freier Port gefunden")
 
 
