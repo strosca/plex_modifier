@@ -389,6 +389,7 @@ main { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
   .prow > div { min-width: 0; }
   .prow .acts { grid-column: 1 / -1; }
   .prow .acts .btn { flex: 1; justify-content: center; }
+  .prow .acts .btn.icon { flex: none; padding: 5px 12px; }
   .section-h { flex-wrap: wrap; }
   .settings-grid { grid-template-columns: minmax(0, 1fr); }
 }

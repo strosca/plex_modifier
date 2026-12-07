@@ -321,6 +321,7 @@ function renderProblems(main) {
     const q = row.querySelector(".p-quick");
     if (q) q.onclick = () => quickApply(id, q);
     row.querySelectorAll(".p-pick").forEach((b) => b.onclick = () => pickMatch(id, b));
+    row.querySelector(".p-trash").onclick = () => trashItem(id);
   });
 }
 
@@ -355,6 +356,7 @@ function problemRow(it) {
     <div class="acts">
       ${s && !s.conflict && it.needs_fix ? `<button class="btn small p-quick" title="${s.source === "tmdb" ? `TMDB-Treffer (${Math.round(s.confidence * 100)} %)` : "Aus dem Dateinamen abgeleitet"}">${I.check} Übernehmen</button>` : ""}
       <button class="btn small ${s ? "ghost" : "primary"} p-edit">${I.edit} ${s ? "Anpassen" : "Identifizieren"}</button>
+      <button class="btn small danger icon p-trash" title="In den Papierkorb (rückgängig machbar)" aria-label="In den Papierkorb">${I.trash}</button>
     </div></div>`;
 }
 
