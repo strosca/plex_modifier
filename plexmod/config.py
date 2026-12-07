@@ -34,6 +34,19 @@ NON_MOVIE_DIR_RE = re.compile(
 )
 
 
+def normalize_path(p: str) -> str:
+    """Nutzereingaben säubern: Leerzeichen/Anführungszeichen, ~, fehlender führender Slash."""
+    p = str(p or "").strip().strip('"').strip("'").strip()
+    if not p:
+        return p
+    p = os.path.expanduser(p)
+    if os.name == "posix" and not p.startswith("/"):
+        p = "/" + p  # "mnt/medien/Plex" -> "/mnt/medien/Plex"
+    if len(p) > 1:
+        p = p.rstrip("/\\") or p
+    return p
+
+
 def _default_data_dir() -> Path:
     env = os.environ.get("PLEXMOD_DATA")
     if env:
@@ -67,8 +80,13 @@ class Config:
         for env, key in env_map.items():
             if os.environ.get(env):
                 self.values[key] = int(os.environ[env]) if key == "port" else os.environ[env]
+        self._normalize()
         if not self.path.exists():
             self.save()
+
+    def _normalize(self) -> None:
+        self.values["plex_root"] = normalize_path(self.values.get("plex_root")) or DEFAULTS["plex_root"]
+        self.values["libraries"] = [normalize_path(p) for p in (self.values.get("libraries") or []) if str(p).strip()]
 
     def __getitem__(self, key):
         return self.values.get(key, DEFAULTS.get(key))
@@ -99,6 +117,7 @@ class Config:
                     val = [v.strip() for v in val.splitlines() if v.strip()]
                 val = [str(v) for v in val]
             self.values[key] = val
+        self._normalize()
         self.save()
 
     def public(self) -> dict:

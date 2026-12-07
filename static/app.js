@@ -50,12 +50,12 @@ const ISSUE_LABEL = {
   loose_file: "Kein eigener Ordner", shared_folder: "Mehrere Filme im Ordner", folder_format: "Ordnername",
   no_year: "Jahr fehlt", unclear: "Titel unklar", release_junk: "Release-Tags", file_mismatch: "Dateiname",
   sub_mismatch: "Untertitel", duplicate: "Duplikat", nested: "Verschachtelt", junk_files: "Junk-Dateien",
-  versions: "Mehrere Versionen", id_mismatch: "ID passt nicht",
+  versions: "Mehrere Versionen", id_mismatch: "ID passt nicht", mediathek: "MediathekView-Name", episode: "Serienfolge?",
 };
 const ISSUE_SEV = {
   loose_file: "error", shared_folder: "error", folder_format: "error", no_year: "error", unclear: "error",
   release_junk: "warn", file_mismatch: "warn", sub_mismatch: "warn", duplicate: "warn", id_mismatch: "warn",
-  nested: "info", junk_files: "info", versions: "info",
+  nested: "info", junk_files: "info", versions: "info", mediathek: "warn", episode: "warn",
 };
 const STATUS_RANK = { error: 0, warn: 1, info: 2, ok: 3 };
 const RES_RANK = { "2160p": 5, "1080p": 4, "720p": 3, "576p": 2, SD: 1 };
@@ -477,6 +477,8 @@ async function openDetail(id) {
     </div>
     <div class="d-body">
       ${m.overview ? `<p class="overview">${esc(m.overview)}</p>` : ""}
+      ${d.file_parse && d.file_parse.mediathek ? `<div class="alert info"><b>Aus MediathekView</b> · Thema: ${esc(d.file_parse.mediathek.thema)}${d.mt_info && d.mt_info.Sender ? ` · ${esc(d.mt_info.Sender)}` : ""}
+        ${!m.overview && d.mt_info && d.mt_info.Beschreibung ? `<div class="dim" style="margin-top:6px">${esc(d.mt_info.Beschreibung)}</div>` : ""}</div>` : ""}
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
         ${s && !s.conflict && d.needs_fix ? `<button class="btn primary" id="d-quick">${I.check} Vorschlag übernehmen</button>` : ""}
         <button class="btn ${s && !s.conflict && d.needs_fix ? "" : "primary"}" id="d-ident">${I.edit} Identifizieren &amp; umbenennen</button>
@@ -533,6 +535,10 @@ async function openIdentify(id) {
 
   const hints = [];
   const addHint = (label, title, year) => { if (title && !hints.some((h) => h.title === title)) hints.push({ label, title, year }); };
+  const mt = d.file_parse && d.file_parse.mediathek;
+  if (d.mt_info && d.mt_info.Titel) addHint("Infodatei", d.mt_info.Titel, null);
+  if (mt) mt.candidates.forEach((c, i) => addHint(i ? "Variante" : "Mediathek", c, null));
+  (d.parsed.alt_titles || []).forEach((c) => addHint("Variante", c, null));
   if (d.folder_parse) addHint("Ordner", d.folder_parse.title, d.folder_parse.year);
   if (d.file_parse) addHint("Datei", d.file_parse.title, d.file_parse.year);
   if (d.embedded_title) addHint("Eingebettet", d.embedded_title, null);
@@ -547,6 +553,9 @@ async function openIdentify(id) {
       <div>
         <label>Hinweise aus Namen &amp; Datei</label>
         <div class="hints">${hints.map((h, i) => `<button class="hint" data-hint="${i}" title="Als Suche verwenden"><b>${esc(h.label)}</b>${esc(h.title)}${h.year ? ` (${h.year})` : ""}</button>`).join("") || '<span class="dim">keine</span>'}</div>
+        ${mt ? `<div class="alert info" style="margin-top:10px"><b>MediathekView</b> · Thema: ${esc(mt.thema)}${d.mt_info && d.mt_info.Sender ? ` · ${esc(d.mt_info.Sender)}` : ""}
+          ${d.parsed.truncated ? "<br>Der Titel ist evtl. abgeschnitten – die Suche berücksichtigt Präfix-Treffer und die Laufzeit." : ""}
+          ${d.mt_info && d.mt_info.Beschreibung ? `<div class="dim" style="margin-top:6px;font-size:12px">${esc(d.mt_info.Beschreibung.slice(0, 300))}…</div>` : ""}</div>` : ""}
         <div class="hints" style="margin-top:8px">
           ${d.duration ? `<span class="tag">⏱ ${fmtDur(d.duration)}</span>` : ""}
           ${d.resolution ? `<span class="tag">${esc(d.resolution)}</span>` : ""}

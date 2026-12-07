@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
-from .naming import similarity
+from .naming import normalize_for_compare, similarity
 
 API = "https://api.themoviedb.org/3"
 IMG = "https://image.tmdb.org/t/p/"
@@ -148,8 +148,28 @@ class Tmdb:
 
         return self._cached(key, run)
 
-    def best_match(self, title: str, year: Optional[int], tmdb_id: Optional[str] = None) -> Optional[dict]:
-        """Bester Treffer inkl. Konfidenz (0..1)."""
+    @staticmethod
+    def _title_score(query: str, r: dict, truncated: bool) -> float:
+        sim = max(similarity(query, r["title"]), similarity(query, r["original_title"]))
+        if truncated:
+            # abgeschnittener Titel: Präfix-Treffer zählt fast wie exakter Treffer
+            q = normalize_for_compare(query)
+            for t in (r["title"], r["original_title"]):
+                nt = normalize_for_compare(t)
+                if len(q) >= 6 and nt.startswith(q):
+                    sim = max(sim, 0.92)
+                elif len(q) >= 10 and nt.startswith(q.rsplit(" ", 1)[0]):
+                    sim = max(sim, 0.85)  # letztes Wort nur angeschnitten
+        return sim
+
+    def best_match(self, title: str, year: Optional[int], tmdb_id: Optional[str] = None,
+                   alt_titles: tuple = (), duration: Optional[int] = None,
+                   truncated: bool = False) -> Optional[dict]:
+        """Bester Treffer inkl. Konfidenz (0..1).
+
+        alt_titles: weitere Titelkandidaten (z.B. aus MediathekView-Namen)
+        duration:   Laufzeit der Datei in Sekunden – passende TMDB-Laufzeit erhöht die Sicherheit
+        """
         if tmdb_id and str(tmdb_id).isdigit():
             try:
                 d = dict(self.details(int(tmdb_id)))
@@ -157,22 +177,48 @@ class Tmdb:
                 return d
             except TmdbError:
                 pass
-        if not title:
+        queries = []
+        for q in (title, *alt_titles):
+            if q and q not in queries:
+                queries.append(q)
+        if not queries:
             return None
-        results = self.search(title, year)
-        best, best_score = None, 0.0
-        for r in results[:10]:
-            sim = max(similarity(title, r["title"]), similarity(title, r["original_title"]))
-            if year and r["year"]:
-                diff = abs(year - r["year"])
-                sim -= 0.0 if diff == 0 else (0.08 if diff == 1 else 0.4)
-            elif not year:
-                sim -= 0.12
-            sim += min(r["popularity"], 100) / 5000  # minimaler Tiebreaker
-            if sim > best_score:
-                best, best_score = r, sim
-        if not best:
+        scored: list[tuple[float, dict]] = []
+        for qi, query in enumerate(queries[:4]):
+            results = self.search(query, year)
+            for r in results[:10]:
+                sim = self._title_score(query, r, truncated)
+                if year and r["year"]:
+                    diff = abs(year - r["year"])
+                    sim -= 0.0 if diff == 0 else (0.08 if diff == 1 else 0.4)
+                elif not year:
+                    sim -= 0.12
+                sim -= 0.03 * qi  # spätere Kandidaten minimal abwerten
+                sim += min(r["popularity"], 100) / 5000  # minimaler Tiebreaker
+                scored.append((sim, r))
+            if scored and max(s for s, _ in scored) >= 0.95:
+                break
+        if not scored:
             return None
+        # Laufzeitabgleich für die besten Kandidaten
+        scored.sort(key=lambda x: -x[0])
+        seen, rescored = set(), []
+        for sim, r in scored:
+            if r["id"] in seen:
+                continue
+            seen.add(r["id"])
+            r = dict(r)
+            if duration and len(rescored) < 3 and sim >= 0.5:
+                try:
+                    det = self.details(r["id"])
+                    r["runtime"], r["imdb_id"] = det.get("runtime"), det.get("imdb_id")
+                except TmdbError:
+                    pass
+                if r.get("runtime"):
+                    diff_min = abs(duration / 60 - r["runtime"])
+                    sim += 0.1 if diff_min <= 5 else (0.0 if diff_min <= 12 else -0.15)
+            rescored.append((sim, r))
+        best_score, best = max(rescored, key=lambda x: x[0])
         out = dict(best)
         out["confidence"] = round(max(0.0, min(1.0, best_score)), 3)
         return out

@@ -23,6 +23,12 @@ Ein Web-Tool für den eigenen Server. Es durchsucht deine Plex-Filmbibliothek (S
   - Vergleich der Laufzeit mit der Datei („Laufzeit passt“)
   - Standbilder aus dem Film und eingebettete Titel aus den Container-Metadaten
   - manuelle Eingabe von Titel, Jahr und Edition, mit Live-Vorschau des neuen Namens
+- **MediathekView-Downloads** (`Thema-Titel (Zusatz)-09.mp4`):
+  - Rubrik/Thema, Sender-Zusätze wie „(Originalversion mit Untertitel)“, „Spielfilm:“ und die Nummer werden entfernt.
+  - Liegt die Infodatei (`.txt`) daneben, kommt der vollständige Titel von dort.
+  - Abgeschnittene Titel findet die TMDB-Suche über Präfix-Treffer und den Laufzeitvergleich mit der Datei.
+  - Untertitel (`.srt/.ass/.vtt/.ttml`) wandern mit und bekommen das Kürzel `.de`.
+  - Serienfolgen (`Folge 12`, `S01/E02`) werden markiert und nicht automatisch umbenannt.
 - **Sicherheit**:
   - Vorhandene Dateien werden nie überschrieben, und es wird nichts außerhalb der Bibliothek angefasst.
   - Jede Aktion landet im Verlauf und lässt sich **rückgängig machen**.

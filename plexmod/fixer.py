@@ -149,6 +149,7 @@ class Fixer:
         # Sidecars: Untertitel, Bilder, NFO mit passendem Präfix
         video_stems = {N.split_ext(o)[0]: N.split_ext(n)[0] for o, n in new_names.items()}
         prim_new_stem = N.split_ext(new_names[it["primary"]])[0]
+        is_mediathek = bool((it.get("file_parse") or {}).get("mediathek"))
         for coll in ("subs", "images", "nfos"):
             for name in it[coll]:
                 stem = N.split_ext(name)[0]
@@ -156,7 +157,10 @@ class Fixer:
                 new = None
                 for old_stem, new_stem in sorted(video_stems.items(), key=lambda kv: -len(kv[0])):
                     if stem.lower().startswith(old_stem.lower()):
-                        new = new_stem + stem[len(old_stem):] + ext
+                        rest = stem[len(old_stem):]
+                        if coll == "subs" and not rest and is_mediathek:
+                            rest = ".de"  # Mediathek-Untertitel sind deutsch, Plex braucht das Kürzel
+                        new = new_stem + rest + ext
                         break
                 if new is None and coll == "subs":
                     new = prim_new_stem + N.subtitle_suffix(os.path.basename(name), "") + ext

@@ -66,6 +66,7 @@ class App:
             "file_parse": it.get("file_parse"),
             "match": it.get("match"),
             "embedded_title": it.get("embedded_title"),
+            "mt_info": it.get("mt_info"),
             "file_list": [{"name": f["name"], "size": f["size"], "part": f["part"],
                            "media": f.get("media")} for f in it["files"]],
             "subs": it["subs"], "images": it["images"], "nfos": it["nfos"],

@@ -164,7 +164,7 @@ def sanitize_title(title: str) -> str:
     return t
 
 
-def parse_name(name: str, is_file: bool = True) -> dict:
+def parse_name(name: str, is_file: bool = True, folder: Optional[str] = None) -> dict:
     """Extrahiert Titel, Jahr, Edition, IDs und Teilnummer aus einem Namen."""
     res = {
         "title": "", "year": None, "edition": None, "part": None,
@@ -173,8 +173,14 @@ def parse_name(name: str, is_file: bool = True) -> dict:
     stem = name
     if is_file:
         s, ext = split_ext(name)
-        if ext in VIDEO_EXT or ext in SUB_EXT or ext in IMAGE_EXT or ext == ".nfo":
+        if ext in VIDEO_EXT or ext in SUB_EXT or ext in IMAGE_EXT or ext in (".nfo", ".txt"):
             stem = s
+
+    mt = parse_mediathek(stem, folder)
+    if mt:
+        res["mediathek"] = mt
+        res["junk"] = True
+        stem = mt["candidates"][0] if mt["candidates"] else stem
 
     for m in TAG_RE.finditer(stem):
         kind, val = m.group(1).lower(), m.group(2).strip()
@@ -275,6 +281,122 @@ def parse_name(name: str, is_file: bool = True) -> dict:
         title = smart_titlecase(title)
     res["title"] = title
     return res
+
+
+# ---------------------------------------------------------------- MediathekView
+# MediathekView speichert standardmäßig "Thema-Titel-Nr.mp4", z.B.
+#   "Aktuelles und Gesellschaft - Perspektivwechsel-No Other Land (Originalversion mit Untertitel)-09.mp4"
+# Das Thema (Rubrik) kann selbst " - " enthalten; getrennt wird mit "-" ohne Leerzeichen.
+TIGHT_HYPHEN_RE = re.compile(r"(?<=[^\s-])-(?=[^\s-])")
+BROADCAST_NOTE_RE = re.compile(
+    r"\s*[(\[](?:[^()\[\]]*(?:untertitel|original|omu|\bov\b|\but\b|audiodeskription|hörfassung|"
+    r"gebärdensprache|gebaerdensprache|spielfilm|fernsehfilm|dokumentarfilm|kinofilm|\bfilm\b|"
+    r"fsk|16:9|\bhd\b|\bsd\b|deutsch|synchron|klare sprache|wiederholung|vom \d|ard|zdf|arte|"
+    r"3sat|\bndr\b|\bwdr\b|\bswr\b|\bbr\b|\bmdr\b|\bhr\b|\brbb\b|\bsr\b|\bkika\b|\bphoenix\b)"
+    r"[^()\[\]]*)[)\]]",
+    re.I,
+)
+BROADCAST_PREFIX_RE = re.compile(
+    r"^(?:(?:spielfilm|fernsehfilm|kinofilm|dokumentarfilm|film|der film|filmtipp|"
+    r"montagskino|sommerkino|fernsehfilm der woche|filmmittwoch(?: im ersten)?|"
+    r"kino(?: im ersten)?|das kleine fernsehspiel)\s*[:|–-]\s*)+",
+    re.I,
+)
+BROADCAST_SUFFIX_RE = re.compile(
+    r"\s*[|–-]\s*(?:spielfilm|fernsehfilm|kinofilm|dokumentarfilm|film|ganzer film|arte|zdf|ard|"
+    r"3sat|ard mediathek|zdfmediathek|mediathek)\s*$",
+    re.I,
+)
+EPISODE_RE = re.compile(r"\b(?:S\d{1,2}\s*/?\s*E\d{1,3}|Folge\s+\d+|Staffel\s+\d+|Episode\s+\d+)\b|\(\d{1,3}/\d{1,3}\)",
+                        re.I)
+
+
+def clean_broadcast_title(title: str) -> str:
+    """Entfernt Sender-Zusätze wie "(Originalversion mit Untertitel)" oder "Spielfilm:"."""
+    t = title.strip()
+    for _ in range(3):
+        before = t
+        t = BROADCAST_NOTE_RE.sub("", t).strip()
+        t = BROADCAST_PREFIX_RE.sub("", t).strip()
+        t = BROADCAST_SUFFIX_RE.sub("", t).strip()
+        if t == before:
+            break
+    return re.sub(r"\s+", " ", t).strip(" -|–")
+
+
+def parse_mediathek(stem: str, folder: Optional[str] = None) -> Optional[dict]:
+    """Erkennt MediathekView-Dateinamen und liefert Thema + Titelkandidaten.
+
+    folder: Name des Ordners – MediathekView legt Dateien oft in einen Ordner pro Thema.
+    """
+    if YEAR_RE.search(stem) and re.search(r"\((?:1[89]|20)\d{2}\)", stem):
+        return None  # sieht schon nach "Titel (Jahr)" aus
+    if folder and len(folder) > 2 and stem.lower().startswith(folder.lower() + "-"):
+        rest_str = stem[len(folder) + 1:]
+        num = re.search(r"-(\d{1,4})$", rest_str)
+        title_part = rest_str[:num.start()] if num else rest_str
+        return _mediathek_result(folder, [title_part], num.group(1) if num else None, stem)
+    parts = TIGHT_HYPHEN_RE.split(stem)
+    if len(parts) < 2:
+        return None
+    number = None
+    if re.fullmatch(r"\d{1,4}", parts[-1].strip()):
+        number = parts.pop().strip()
+    elif not (" - " in parts[0] and len(parts) >= 2 and parts[1][:1].isupper()):
+        return None  # kein typisches MediathekView-Muster
+    if len(parts) < 2:
+        return None
+    return _mediathek_result(parts[0], parts[1:], number, stem)
+
+
+def _mediathek_result(thema: str, rest: list, number: Optional[str], stem: str) -> Optional[dict]:
+    thema = thema.strip()
+    rest = [p.strip() for p in rest]
+    cands: list[str] = []
+
+    def add(t):
+        t = clean_broadcast_title(t)
+        if t and t not in cands and not is_unclear_title(t):
+            cands.append(t)
+
+    add("-".join(rest))           # Titel inkl. evtl. Bindestriche ("Spider-Man")
+    if len(rest) > 1:
+        add(rest[-1])             # nur letzter Teil
+        add(rest[0])
+    if " - " in thema:            # Thema "Rubrik - Reihe": evtl. ist die Reihe der Titel
+        add(thema.split(" - ")[-1] + " - " + "-".join(rest))
+    add(thema + " - " + "-".join(rest))
+    if not cands:
+        return None
+    raw_title = "-".join(rest)
+    return {
+        "thema": thema,
+        "raw_title": raw_title,
+        "number": number,
+        "candidates": cands,
+        "episode": bool(EPISODE_RE.search(raw_title)),
+        # MediathekView kürzt lange Namen: fehlende Nummer/ abruptes Ende -> evtl. abgeschnitten
+        "maybe_truncated": number is None or len(stem) >= 95,
+    }
+
+
+def parse_mediathek_info(text: str) -> dict:
+    """Liest die optionale MediathekView-Infodatei (.txt) mit vollständigem Titel."""
+    info: dict = {}
+    for line in text.splitlines():
+        m = re.match(r"^\s*(Sender|Thema|Titel|Datum|Dauer)\s*:\s*(.+?)\s*$", line, re.I)
+        if m and m.group(1).capitalize() not in info:
+            info[m.group(1).capitalize()] = m.group(2)
+    if "Titel" not in info:
+        return {}
+    # Beschreibung: längster Absatz ohne URL
+    paras = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    keyline = re.compile(r"^\s*(Sender|Thema|Titel|Datum|Zeit|Dauer|Größe|Groesse|Website|Url|Untertitel)\b", re.I)
+    desc = [p for p in paras
+            if not keyline.match(p) and "http" not in p and len(p) > 40]
+    if desc:
+        info["Beschreibung"] = max(desc, key=len)[:800]
+    return info
 
 
 def is_unclear_title(title: str) -> bool:

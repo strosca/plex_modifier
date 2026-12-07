@@ -35,6 +35,9 @@ ISSUE_TEXT = {
     "junk_files": ("info", "Überflüssige Dateien im Ordner (Samples, .txt, .url …)."),
     "versions": ("info", "Mehrere Versionen desselben Films im Ordner."),
     "id_mismatch": ("warn", "Die ID im Namen passt nicht zum erkannten TMDB-Treffer."),
+    "mediathek": ("warn", "MediathekView-Benennung (Rubrik vorne, Sender-Zusätze, Nummer) – Titel wurde "
+                          "herausgelöst, ggf. abgeschnitten."),
+    "episode": ("warn", "Sieht nach einer Serienfolge aus – gehört eher in eine Serien-Bibliothek."),
 }
 
 
@@ -125,9 +128,9 @@ class Scanner:
         with self.lock:
             changed = False
             for it in self.items:
-                before = it.get("embedded_title")
+                before = (it.get("embedded_title"), it.get("duration"))
                 self._attach_media(it)
-                if it.get("embedded_title") != before:
+                if (it.get("embedded_title"), it.get("duration")) != before:
                     it.pop("match_failed", None)
                     self._evaluate(it)
                     changed = True
@@ -204,10 +207,12 @@ class Scanner:
             if self._walk(lib, sd, excl, items, empty):
                 child_video = True
 
-        videos, subs, images, nfos, junk = [], [], [], [], []
+        videos, subs, images, nfos, txts, junk = [], [], [], [], [], []
         for name, size, mtime in files:
             _, ext = N.split_ext(name)
-            if ext in N.VIDEO_EXT:
+            if ext == ".txt" and size < 65536:
+                txts.append(name)  # evtl. MediathekView-Infodatei – Zuordnung unten
+            elif ext in N.VIDEO_EXT:
                 if _is_sample(name, size):
                     junk.append(name)
                 elif _is_local_extra(name):
@@ -266,11 +271,20 @@ class Scanner:
                 "folder_files": [],
             }
             stems = [N.split_ext(f["name"])[0] for f in g["files"]]
-            for coll, key in ((subs, "subs"), (images, "images"), (nfos, "nfos")):
+            for coll, key in ((subs, "subs"), (images, "images"), (nfos, "nfos"), (txts, "nfos")):
                 for name in coll:
                     if any(name.lower().startswith(s.lower()) for s in stems):
                         item[key].append(name)
                         claimed.add(name)
+            for name in item["nfos"]:
+                if name.lower().endswith(".txt"):
+                    try:
+                        text = (d / name).read_bytes().decode("utf-8", "replace")
+                        info = N.parse_mediathek_info(text)
+                        if info:
+                            item["mt_info"] = info
+                    except OSError:
+                        pass
             items.append(item)
             g["item"] = item
 
@@ -292,7 +306,7 @@ class Scanner:
             for name in images + nfos:
                 if name not in claimed:
                     it["folder_files"].append(name)
-            it["junk"] = junk
+            it["junk"] = junk + [t for t in txts if t not in claimed]
         else:
             for g in groups:
                 g["item"]["junk"] = []
@@ -300,7 +314,7 @@ class Scanner:
         for g in groups:
             it = g["item"]
             fparse = N.parse_name(it["folder_name"], is_file=False) if it["folder_name"] else None
-            pparse = N.parse_name(it["primary"], is_file=True)
+            pparse = N.parse_name(it["primary"], is_file=True, folder=it["folder_name"] or None)
             it["folder_parse"] = fparse
             it["file_parse"] = pparse
             it["parsed"] = it["parsed_base"] = self._merge_parse(fparse if owns else None, pparse)
@@ -344,7 +358,11 @@ class Scanner:
         def good(p):
             return p and p["title"] and not N.is_unclear_title(p["title"])
 
-        if good(fp) and (fp["year"] or not pp["year"]):
+        if pp.get("mediathek") and good(pp) and not (fp and fp["year"]):
+            # MediathekView: Ordner ist oft nur das Thema (Rubrik) -> Dateiname gewinnt
+            base, other = pp, None
+            src = "mediathek"
+        elif good(fp) and (fp["year"] or not pp["year"]):
             base, other = fp, pp
             src = "folder"
         elif good(pp):
@@ -400,7 +418,26 @@ class Scanner:
                     p.update(title=ep["title"], year=ep["year"], source="embedded")
                 elif not p["year"] and N.similarity(p["title"], ep["title"]) >= 0.8:
                     p.update(year=ep["year"], source="embedded")
+        # MediathekView: Infodatei hat den vollständigen (nicht abgeschnittenen) Titel
+        mt = (it.get("file_parse") or {}).get("mediathek")
+        info = it.get("mt_info") or {}
+        alts: list[str] = list(mt["candidates"][1:]) if mt and p.get("source") == "mediathek" else []
+        if info.get("Titel") and (mt or N.is_unclear_title(p["title"])):
+            full = N.clean_broadcast_title(info["Titel"])
+            if full and not N.is_unclear_title(full):
+                if p["title"] and p["title"] != full:
+                    alts.insert(0, p["title"])
+                p["title"] = full
+                p["source"] = "mediathek"
+                if mt:
+                    mt = dict(mt, maybe_truncated=False)
+        p["alt_titles"] = [a for a in alts if a != p["title"]]
+        p["truncated"] = bool(mt and mt.get("maybe_truncated"))
         it["parsed"] = p
+        if mt:
+            codes.append("mediathek")
+            if mt.get("episode"):
+                codes.append("episode")
         if it["in_root"]:
             codes.append("loose_file")
         if not it["in_root"] and (it["shared"] or it["has_children"]):
@@ -478,6 +515,9 @@ class Scanner:
         sugg["folder"] = N.build_folder_name(sugg["title"], sugg["year"], sugg.get("edition"), id_tag)
         sugg["id_tag"] = id_tag
         sugg["auto_ok"] = sugg["confidence"] >= 0.8
+        mt = (it.get("file_parse") or {}).get("mediathek")
+        if mt and mt.get("episode"):
+            sugg["auto_ok"] = False
         # Zielordner existiert schon (anderer Film dort)? -> kein Auto-Fix
         tdir = Path(it["library"]) / sugg["folder"]
         cur = Path(it["dir_abs"])
@@ -553,7 +593,10 @@ class Scanner:
                 if N.is_unclear_title(p["title"]) and not p.get("tmdb"):
                     continue
                 try:
-                    m = self.tmdb.best_match(p["title"], p["year"], p.get("tmdb"))
+                    m = self.tmdb.best_match(p["title"], p["year"], p.get("tmdb"),
+                                             alt_titles=tuple(p.get("alt_titles") or ()),
+                                             duration=it.get("duration"),
+                                             truncated=bool(p.get("truncated")))
                 except TmdbError as exc:
                     with self.lock:
                         self.status["error"] = str(exc)
