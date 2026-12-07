@@ -41,5 +41,40 @@ class UmlautTests(unittest.TestCase):
         self.assertIn("Bärenbrüder", calls)
 
 
+class NumberTests(unittest.TestCase):
+    def test_compare(self):
+        from plexmod.naming import number_variant
+        self.assertEqual(similarity("Oceans 11", "Ocean's Eleven"), 1.0)
+        self.assertEqual(similarity("Zwei Asse trumpfen auf", "2 Asse trumpfen auf"), 1.0)
+        self.assertLess(similarity("Oceans 11", "Ocean's 7-11"), 0.95)
+        self.assertEqual(number_variant("Oceans 11"), "Oceans Eleven")
+        self.assertIsNone(number_variant("Blade Runner 2049"))
+        self.assertIsNone(number_variant("101 Dalmatiner"))
+
+    def test_tmdb_prefers_written_number(self):
+        movies = {
+            161: {"id": 161, "title": "Ocean's Eleven", "original_title": "Ocean's Eleven",
+                  "release_date": "2001-12-07", "popularity": 40, "runtime": 116},
+            299: {"id": 299, "title": "Frankie und seine Spießgesellen", "original_title": "Ocean's 11",
+                  "release_date": "1960-08-10", "popularity": 10, "runtime": 127},
+            73: {"id": 73, "title": "Ocean's 7-11", "original_title": "Ocean's 7-11",
+                 "release_date": "2008-01-01", "popularity": 1, "runtime": 90},
+        }
+
+        def fake(path, params):
+            if path.startswith("/movie/"):
+                return movies[int(path.split("/")[-1])]
+            q = params["query"].lower()
+            # wie bei TMDB: "Oceans 11" findet nur "7-11", "Oceans Eleven" die richtigen
+            if "11" in q:
+                return {"results": [movies[73]]}
+            return {"results": [movies[161], movies[299]] if "eleven" in q else []}
+
+        t = Tmdb(Path(tempfile.mkdtemp()), {"tmdb_api_key": "x", "tmdb_language": "de-DE"})
+        t._request = fake
+        m = t.best_match("Oceans 11", None, duration=117 * 60)  # Datei 1 h 57 min
+        self.assertEqual(m["id"], 161)
+
+
 if __name__ == "__main__":
     unittest.main()

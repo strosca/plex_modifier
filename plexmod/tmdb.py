@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
-from .naming import normalize_for_compare, similarity, umlaut_variant
+from .naming import normalize_for_compare, number_variant, similarity, umlaut_variant
 
 API = "https://api.themoviedb.org/3"
 IMG = "https://image.tmdb.org/t/p/"
@@ -184,9 +184,11 @@ class Tmdb:
         if not results:
             # nichts gefunden -> mit Umlauten erneut ("Baerenbrueder" -> "Bärenbrüder");
             # außerhalb des Caches, damit auch alte leere Cache-Einträge davon profitieren
-            variant = umlaut_variant(query)
-            if variant:
-                results = self.search(variant, year)
+            for variant in (umlaut_variant(query), number_variant(query)):
+                if variant:
+                    results = self.search(variant, year)
+                    if results:
+                        break
         return results
 
     def details(self, movie_id: int) -> dict:
@@ -234,7 +236,8 @@ class Tmdb:
         queries = []
         for q in (title, *alt_titles):
             # jeweils direkt dahinter die Umlaut-Schreibweise ("Baerenbrueder" -> "Bärenbrüder")
-            for cand in (q, umlaut_variant(q) if q else None):
+            # und ausgeschriebene Zahlen ("Oceans 11" -> "Oceans Eleven")
+            for cand in (q, umlaut_variant(q) if q else None, number_variant(q) if q else None):
                 if cand and cand not in queries:
                     queries.append(cand)
         if not queries:

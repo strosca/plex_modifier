@@ -510,15 +510,35 @@ def umlaut_variant(title: str) -> Optional[str]:
     return out if out != title else None
 
 
+# Zahlwörter -> Ziffern, damit "Ocean's Eleven" == "Oceans 11" (deutsch nach Umlaut-Umschrift)
+_EN_NUMS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+            "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"]
+_DE_NUMS = ["null", "eins", "zwei", "drei", "vier", "fuenf", "sechs", "sieben", "acht", "neun", "zehn", "elf",
+            "zwoelf", "dreizehn", "vierzehn", "fuenfzehn", "sechzehn", "siebzehn", "achtzehn", "neunzehn", "zwanzig"]
+NUMBER_WORDS = {w: str(i) for nums in (_EN_NUMS, _DE_NUMS) for i, w in enumerate(nums)}
+_NUMBER_WORD_RE = re.compile(r"\b(" + "|".join(sorted(NUMBER_WORDS, key=len, reverse=True)) + r")\b")
+
+
+def number_variant(title: str) -> Optional[str]:
+    """'Oceans 11' -> 'Oceans Eleven' (zusätzliche TMDB-Suche). Jahreszahlen bleiben."""
+    if not title:
+        return None
+    out = re.sub(r"(?<![\d.,-])\b([1-9]|1\d|20)\b(?![\d.,-])",
+                 lambda m: _EN_NUMS[int(m.group(1))].capitalize(), title)
+    return out if out != title else None
+
+
 def normalize_for_compare(title: str) -> str:
     # Umlaute als ae/oe/ue: "Bärenbrüder" == "Baerenbrueder"
     t = unicodedata.normalize("NFC", title or "").translate(UMLAUT_TO_ASCII)
     t = unicodedata.normalize("NFKD", t)
     t = "".join(c for c in t if not unicodedata.combining(c))
     t = t.lower().replace("&", " and ").replace("ß", "ss")
+    t = re.sub(r"['’`´]", "", t)  # "Ocean's" == "Oceans"
     t = re.sub(r"^(the|der|die|das|a|an|le|la|les|el)\s+", "", t)
     t = re.sub(r"[^a-z0-9]+", " ", t)
     # Fortsetzungen vereinheitlichen: "Bambi II" = "Bambi 2", "Teil 2"/"Part 2" = "2"
+    t = _NUMBER_WORD_RE.sub(lambda m: NUMBER_WORDS[m.group(1)], t)
     t = re.sub(r"\b(teil|part|chapter|kapitel|episode)\s+(?=\d)", "", t)
     t = re.sub(r"\b(ii|iii|iv|v|vi|vii|viii|ix|x)\b", lambda m: str(ROMAN[m.group(1)]), t)
     return re.sub(r"\s+", " ", t).strip()
