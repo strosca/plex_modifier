@@ -662,8 +662,12 @@ async function openIdentify(id) {
           ${d.file_list.length > 1 ? `<span class="tag">${d.file_list.length} Dateien</span>` : ""}
         </div>
         ${S.caps.ffmpeg ? `<div class="sep"></div><label>Szenen aus dem Film</label>
-          <div class="frames">${fracs.map((f) => `<div class="fr shimmer"><img src="/api/thumb/${d.id}?f=${f}" alt="" onload="this.classList.add('loaded');this.parentNode.classList.remove('shimmer')" onerror="this.parentNode.classList.remove('shimmer');this.remove()"><span>${Math.round(f * 100)} %</span></div>`).join("")}</div>
-          <div class="help">Klick zum Vergrößern – hilft, wenn der Name gar nichts verrät.</div>` :
+          <div class="frames">${fracs.map((f) => `<div class="fr shimmer" data-f="${f}" title="Stelle im Film – antippen, um dorthin zu springen"><img src="/api/thumb/${d.id}?f=${f}" alt="" onload="this.classList.add('loaded');this.parentNode.classList.remove('shimmer')" onerror="this.parentNode.classList.remove('shimmer');this.remove()"><span>${filmPos(d, f)}</span></div>`).join("")}</div>
+          <div class="scrub">
+            <div class="scrub-view" id="sc-view" title="Antippen zum Vergrößern"><img id="sc-img" alt=""><div class="sc-hint">Regler ziehen, um durch den Film zu spulen</div><span id="sc-time"></span></div>
+            <input type="range" id="sc-range" min="0.5" max="99.5" step="0.5" value="50" aria-label="Position im Film">
+          </div>
+          <div class="help">Zeitangabe = Stelle im Film. Bild oben antippen springt dorthin; großes Bild antippen vergrößert es.</div>` :
           `<div class="sep"></div><div class="help">Tipp: Mit installiertem <code>ffmpeg</code> zeigt dieses Fenster Standbilder aus dem Film zur Identifikation.</div>`}
         <div class="sep"></div>
         <label>Aktuelle Dateien</label>
@@ -698,11 +702,7 @@ async function openIdentify(id) {
     if ($("#id-q")) { $("#id-q").value = h.title; $("#id-y").value = h.year || ""; doSearch(); }
     else { $("#id-title").value = h.title; if (h.year) $("#id-year").value = h.year; syncForm(); }
   });
-  $$(".frames .fr").forEach((fr) => fr.onclick = () => {
-    const img = fr.querySelector("img"); if (!img) return;
-    const lb = document.createElement("div"); lb.className = "lightbox"; lb.innerHTML = `<img src="${img.src}">`;
-    lb.onclick = () => lb.remove(); document.body.appendChild(lb);
-  });
+  setupScrubber(d);
   ["id-title", "id-year", "id-edition"].forEach((k) => $("#" + k).oninput = syncForm);
   $("#id-tag").onchange = syncForm;
   if ($("#id-junk")) $("#id-junk").onchange = syncForm;
@@ -829,6 +829,55 @@ const syncForm = debounce(async () => {
     apply.disabled = true;
   }
 }, 220);
+
+/* Stelle im Film als Zeit ("0:16:20"), ohne bekannte Laufzeit als Prozent */
+function fmtClock(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s = sec % 60;
+  return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+function filmPos(d, f) { return d.duration ? fmtClock(d.duration * f) : `${Math.round(f * 100)} %`; }
+
+function showLightbox(src) {
+  const lb = document.createElement("div"); lb.className = "lightbox"; lb.innerHTML = `<img src="${src}">`;
+  lb.onclick = () => lb.remove(); document.body.appendChild(lb);
+}
+
+/* Durch den Film spulen: Regler -> Standbild an der Stelle (nur das zuletzt gewählte wird geladen) */
+function setupScrubber(d) {
+  const range = $("#sc-range"), view = $("#sc-view"), img = $("#sc-img"), time = $("#sc-time");
+  if (!range) return;
+  let ctrl = null, url = null;
+  const label = () => {
+    const f = range.value / 100;
+    time.textContent = d.duration ? `${fmtClock(d.duration * f)} / ${fmtClock(d.duration)}` : `${(+range.value).toFixed(1)} %`;
+  };
+  const load = debounce(async () => {
+    if (ctrl) ctrl.abort();
+    ctrl = new AbortController();
+    view.classList.add("loading");
+    try {
+      const r = await fetch(`/api/thumb/${d.id}?f=${(range.value / 100).toFixed(3)}&w=960`, { signal: ctrl.signal });
+      if (!r.ok) throw new Error();
+      const blob = await r.blob();
+      if (url) URL.revokeObjectURL(url);
+      url = URL.createObjectURL(blob);
+      img.src = url;
+      view.classList.add("has");
+      view.classList.remove("loading");
+    } catch (e) {
+      if (e.name !== "AbortError") view.classList.remove("loading");
+    }
+  }, 160);
+  range.oninput = () => { label(); load(); };
+  label();
+  $$(".frames .fr").forEach((fr) => fr.onclick = () => {
+    range.value = (+fr.dataset.f * 100).toFixed(1);
+    label(); load();
+    view.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  });
+  view.onclick = () => { if (view.classList.contains("has")) showLightbox(img.src); };
+}
 
 async function applyIdentify() {
   const btn = $("#id-apply");

@@ -185,9 +185,15 @@ def api_item(app: App, req, q, body, id):
 @route("GET", r"/api/thumb/(?P<id>[0-9a-f]{12})")
 def api_thumb(app: App, req, q, body, id):
     it = app.item(id)
-    frac = min(0.95, max(0.02, float(q.get("f", ["0.3"])[0])))
+    try:
+        frac = float(q.get("f", ["0.3"])[0])
+    except ValueError:
+        frac = 0.3
+    # auf 0,5-%-Schritte runden (Scrubber) -> begrenzt die Anzahl zwischengespeicherter Bilder
+    frac = min(0.995, max(0.005, round(frac * 200) / 200))
+    width = 960 if q.get("w", ["480"])[0] == "960" else 480
     f = next(f for f in it["files"] if f["name"] == it["primary"])
-    data = app.media.thumbnail(Path(it["dir_abs"]) / f["name"], frac, it.get("duration"))
+    data = app.media.thumbnail(Path(it["dir_abs"]) / f["name"], frac, it.get("duration"), width)
     if not data:
         raise ApiError(404, "Kein Vorschaubild (ffmpeg fehlt?)")
     return RawResponse(data, "image/jpeg", cache=True)

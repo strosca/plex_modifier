@@ -88,6 +88,37 @@ class VariantTests(unittest.TestCase):
         self.assertEqual(calls, ["Fast & Furious 7"])
 
 
+class TypoTests(unittest.TestCase):
+    MOVIES = [
+        {"id": 11319, "title": "Bernard und Bianca - Die Mäusepolizei", "original_title": "The Rescuers",
+         "release_date": "1977-06-22", "popularity": 30, "runtime": 77},
+        {"id": 11135, "title": "Bernard und Bianca im Känguruland", "original_title": "The Rescuers Down Under",
+         "release_date": "1990-11-16", "popularity": 20, "runtime": 77},
+        {"id": 5, "title": "Bianca", "original_title": "Bianca", "release_date": "1984-01-01", "popularity": 2},
+    ]
+
+    def fake(self, path, params):
+        if path.startswith("/movie/"):
+            return next(m for m in self.MOVIES if m["id"] == int(path.split("/")[-1]))
+        # wie TMDB: alle Suchwörter müssen im Titel vorkommen
+        words = params["query"].lower().split()
+        return {"results": [m for m in self.MOVIES if all(w in m["title"].lower() for w in words)]}
+
+    def tmdb(self):
+        t = Tmdb(Path(tempfile.mkdtemp()), {"tmdb_api_key": "x", "tmdb_language": "de-DE"})
+        t._request = self.fake
+        return t
+
+    def test_dialog_search_typo(self):
+        res = self.tmdb().search("Bernhard und Bianca")
+        self.assertEqual(res[0]["id"], 11319)
+
+    def test_best_match_typo(self):
+        m = self.tmdb().best_match("Bernhard und Bianca", None, duration=77 * 60)
+        self.assertEqual(m["id"], 11319)
+        self.assertGreaterEqual(m["confidence"], 0.8)
+
+
 class NumberTests(unittest.TestCase):
     def test_compare(self):
         from plexmod.naming import number_variant

@@ -4,6 +4,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -57,6 +58,37 @@ _OPENER = urllib.request.build_opener(_IPv4FirstHandler())
 
 class TmdbError(Exception):
     pass
+
+
+# Füllwörter, die allein als Suche nichts taugen
+_STOPWORDS = {"und", "and", "der", "die", "das", "the", "a", "an", "of", "von", "vom", "im", "in", "am", "an",
+              "zu", "zum", "zur", "mit", "auf", "aus", "ein", "eine", "le", "la", "les", "de", "el", "teil", "part"}
+
+
+def fuzzy_queries(title: str) -> list:
+    """Teil-Suchen für Tippfehler ("Bernhard und Bianca" -> "und Bianca", "Bernhard und", "Bianca" …).
+
+    TMDB findet nur Titel, die alle Suchwörter enthalten – ein falsch geschriebenes Wort verhindert
+    jeden Treffer. Lässt man jeweils ein Wort weg, ist das falsche irgendwann nicht mehr dabei.
+    """
+    words = re.findall(r"[\w'’]+", title or "")
+    if not words:
+        return []
+    out: list = []
+    if len(words) >= 2:
+        for i, w in enumerate(words):
+            if len(w) >= 3 and w.lower() not in _STOPWORDS:
+                rest = words[:i] + words[i + 1:]
+                if any(len(x) >= 3 and x.lower() not in _STOPWORDS for x in rest):
+                    out.append(" ".join(rest))
+    singles = sorted((w for w in words if len(w) >= 4 and w.lower() not in _STOPWORDS), key=len, reverse=True)
+    out += [w for w in singles[:2] if len(words) > 1]
+    seen, res = set(), []
+    for q in out:
+        if q.lower() not in seen and q.lower() != (title or "").lower():
+            seen.add(q.lower())
+            res.append(q)
+    return res[:6]
 
 
 class Tmdb:
@@ -171,6 +203,16 @@ class Tmdb:
                 results = self._search_raw(variant, year)
                 if results:
                     break
+        if not results:
+            # Tippfehler abfedern ("Bernhard" statt "Bernard"): Teil-Suchen, nach Ähnlichkeit sortiert
+            found: dict = {}
+            for q in fuzzy_queries(query):
+                for r in self._search_raw(q, year):
+                    found.setdefault(r["id"], r)
+                if any(self._title_score(query, r, False) >= 0.85 for r in found.values()):
+                    break
+            ranked = sorted(found.values(), key=lambda r: -self._title_score(query, r, False))
+            results = [r for r in ranked if self._title_score(query, r, False) >= 0.5][:20]
         return results
 
     def _search_raw(self, query: str, year: Optional[int] = None) -> list[dict]:
@@ -250,7 +292,11 @@ class Tmdb:
             return None
         scored: list[tuple[float, dict]] = []
         best_raw = 0.0
-        for query, src, penalty in queries[:12]:
+        # letzte Stufe: Teil-Suchen gegen Tippfehler – nur wenn bis dahin nichts Gutes gefunden wurde
+        fuzzy = [(q, title, 0.02) for q in fuzzy_queries(title)] if title else []
+        for n, (query, src, penalty) in enumerate(queries[:12] + fuzzy):
+            if n >= len(queries[:12]) and best_raw >= 0.85:
+                break
             results = self._search_raw(query, year)
             for r in results[:10]:
                 raw = max(self._title_score(src, r, truncated), self._title_score(query, r, truncated) - 0.02)

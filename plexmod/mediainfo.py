@@ -201,12 +201,13 @@ class MediaInfo:
             info["duration_msg"] = err_msg or "Datei enthält keine Laufzeitangabe (evtl. unvollständig/defekt)"
         return info
 
-    def thumbnail(self, path: Path, fraction: float, duration: Optional[int]) -> Optional[bytes]:
+    def thumbnail(self, path: Path, fraction: float, duration: Optional[int], width: int = 480) -> Optional[bytes]:
         """JPEG-Standbild bei `fraction` der Laufzeit (zur Identifikation unklarer Filme)."""
         if not self.ffmpeg:
             return None
         key = file_key(path) or str(path)
-        name = hashlib.sha1(f"{key}|{fraction:.3f}".encode()).hexdigest() + ".jpg"
+        wkey = "" if width == 480 else f"|w{width}"
+        name = hashlib.sha1(f"{key}|{fraction:.3f}{wkey}".encode()).hexdigest() + ".jpg"
         target = self.thumb_dir / name
         if target.exists():
             return target.read_bytes()
@@ -214,7 +215,7 @@ class MediaInfo:
         try:
             out = subprocess.run(
                 [self.ffmpeg, "-v", "error", "-ss", str(seek), "-i", str(path), "-frames:v", "1",
-                 "-vf", "scale=480:-2", "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1"],
+                 "-vf", f"scale={int(width)}:-2", "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1"],
                 capture_output=True, timeout=45, check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
