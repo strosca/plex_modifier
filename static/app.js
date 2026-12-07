@@ -1037,7 +1037,8 @@ async function openSettings() {
         <div class="full"><label>TMDB API-Key oder Read-Access-Token</label><input id="s-tmdb_api_key" type="password" value="${esc(s.tmdb_api_key)}" placeholder="kostenlos auf themoviedb.org">
           <div class="help">Für Online-Suche, Poster, Duplikat-Erkennung über verschiedene Schreibweisen. <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Key beantragen</a></div></div>
         <div class="full"><label>OMDb API-Key (für IMDb- und Rotten-Tomatoes-Bewertungen)</label><input id="s-omdb_api_key" type="password" value="${esc(s.omdb_api_key || "")}" placeholder="optional · kostenlos auf omdbapi.com">
-          <div class="help">TMDB liefert diese Bewertungen nicht. Der kostenlose Key erlaubt 1000 Abfragen pro Tag; Bewertungen werden 30 Tage gespeichert. <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">Key beantragen</a> (Typ „FREE“, kommt per E-Mail – dort den Link zum Aktivieren anklicken).</div></div>
+          <div class="help">TMDB liefert diese Bewertungen nicht. Der kostenlose Key erlaubt 1000 Abfragen pro Tag; Bewertungen werden 30 Tage gespeichert. <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">Key beantragen</a> (Typ „FREE“, kommt per E-Mail – dort den Link zum Aktivieren anklicken).</div>
+          <div class="omdb-state" id="s-omdb-state"><span class="muted">Status wird geladen …</span></div></div>
         <div><label>TMDB-Sprache</label><select id="s-tmdb_language">${["de-DE", "de-AT", "de-CH", "en-US", "en-GB", "fr-FR", "es-ES", "it-IT"].map((l) => `<option ${s.tmdb_language === l ? "selected" : ""}>${l}</option>`).join("")}</select></div>
         <div><label>Titel für Ordnernamen</label><select id="s-title_language">
           <option value="local" ${s.title_language === "local" ? "selected" : ""}>TMDB-Titel (Sprache oben)</option>
@@ -1057,6 +1058,22 @@ async function openSettings() {
       </div>
     </div>
     <div class="m-foot"><div class="spacer"></div><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="s-save">Speichern</button></div>`, true);
+  const omdbState = (r, msg) => {
+    const el = $("#s-omdb-state"); if (!el) return;
+    let txt, cls;
+    if (!r.enabled) { txt = "Kein Key eingetragen"; cls = "muted"; }
+    else if (msg && r.ok === false) { txt = "✗ " + msg; cls = "bad"; }
+    else if (r.error) { txt = "✗ " + r.error; cls = "bad"; }
+    else { txt = (msg ? "✓ " + msg + " · " : r.running ? "⏳ lädt … · " : "✓ ") + `${r.with_ratings} von ${r.candidates} sicher erkannten Filmen haben Bewertungen`; cls = "good"; }
+    el.innerHTML = `<span class="${cls}">${esc(txt)}</span>${r.enabled ? ' <button class="btn small ghost" id="s-omdb-check">Key jetzt prüfen</button>' : ""}`;
+    const b = $("#s-omdb-check");
+    if (b) b.onclick = async () => {
+      b.disabled = true; b.textContent = "prüfe …";
+      try { const x = await api("/api/ratings/check", {}); omdbState(x, x.message); if (x.ok) loadState(); }
+      catch (e) { toast(e.message, "err"); b.disabled = false; b.textContent = "Key jetzt prüfen"; }
+    };
+  };
+  api("/api/ratings").then((r) => omdbState(r)).catch(() => {});
   $("#s-full").onclick = async () => {
     if (!confirm("Alles auf null setzen?\n\nTMDB-Treffer, Laufzeiten und Vorschaubilder werden verworfen und komplett neu ermittelt – wie beim allerersten Start. Deine Dateien bleiben unverändert.")) return;
     try {
@@ -1072,10 +1089,15 @@ async function openSettings() {
     keys.forEach((k) => out[k] = $("#s-" + k).value);
     out.use_ffprobe = $("#s-use_ffprobe").value === "1";
     try {
+      const prevOmdb = (_settingsCache || s).omdb_api_key;
       await api("/api/settings", { settings: out });
       _settingsCache = null;
       closeModal();
       toast("Gespeichert", "ok");
+      if (out.omdb_api_key && out.omdb_api_key !== prevOmdb) {
+        // neuen OMDb-Key gleich testen, damit ein Fehler sofort sichtbar ist
+        api("/api/ratings/check", {}).then((x) => toast(x.ok ? "OMDb-Key funktioniert – Bewertungen werden geladen" : x.message, x.ok ? "ok" : "err")).catch(() => {});
+      }
       await loadState();
     } catch (e) { toast(e.message, "err"); }
   };

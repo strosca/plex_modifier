@@ -63,8 +63,58 @@ class Ratings:
                 self._cache = {}
 
     @property
+    def key(self) -> str:
+        return str(self.config["omdb_api_key"] or "").strip()
+
+    @property
     def enabled(self) -> bool:
-        return bool(self.config["omdb_api_key"])
+        return bool(self.key)
+
+    def check(self) -> tuple:
+        """Testet den Key mit einer echten Abfrage. -> (ok, Meldung). Verbraucht 1 Anfrage."""
+        if not self.enabled:
+            return False, "Kein OMDb-Key eingetragen"
+        try:
+            data = self._get("tt0111161")
+        except RatingsError as exc:
+            self.last_error = str(exc)
+            return False, str(exc)
+        if data.get("Response") == "False":
+            msg = self._error_text(str(data.get("Error", "")))
+            self.last_error = msg
+            return False, msg
+        self.last_error = None
+        self.blocked_until = 0
+        return True, "Key funktioniert"
+
+    @staticmethod
+    def _error_text(err: str) -> str:
+        e = err.lower()
+        if "limit" in e:
+            return "OMDb-Tageslimit erreicht – geht morgen automatisch weiter"
+        if "invalid api key" in e or "no api key" in e or "unauthorized" in e:
+            return ("OMDb-Key ungültig oder noch nicht aktiviert – bitte den Aktivierungslink "
+                    "in der E-Mail von OMDb anklicken")
+        return f"OMDb: {err or 'unbekannter Fehler'}"
+
+    def _get(self, imdb_id: str) -> dict:
+        params = urllib.parse.urlencode({"i": imdb_id, "apikey": self.key})
+        req = urllib.request.Request(f"{API}?{params}", headers={"User-Agent": "plex-modifier/1.0"})
+        try:
+            with _OPENER.open(req, timeout=12) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                data = json.loads(exc.read().decode("utf-8"))
+            except (ValueError, OSError):
+                data = {}
+            if data.get("Response") == "False":
+                return data
+            if exc.code == 401:
+                return {"Response": "False", "Error": "Invalid API key!"}
+            raise RatingsError(f"OMDb-Fehler {exc.code}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            raise RatingsError(f"OMDb nicht erreichbar: {exc}") from exc
 
     def cached(self, imdb_id: Optional[str]) -> Optional[dict]:
         if not imdb_id:
@@ -85,30 +135,15 @@ class Ratings:
     def fetch(self, imdb_id: str) -> Optional[dict]:
         """Holt die Bewertung (eine Anfrage). LimitReached, wenn das Tageskontingent aufgebraucht ist."""
         if time.time() < self.blocked_until:
-            raise LimitReached("OMDb-Tageslimit erreicht")
-        params = urllib.parse.urlencode({"i": imdb_id, "apikey": self.config["omdb_api_key"]})
-        req = urllib.request.Request(f"{API}?{params}", headers={"User-Agent": "plex-modifier/1.0"})
-        try:
-            with _OPENER.open(req, timeout=12) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            try:
-                data = json.loads(exc.read().decode("utf-8"))
-            except (ValueError, OSError):
-                data = {}
-            if exc.code == 401 and "limit" not in str(data.get("Error", "")).lower():
-                raise RatingsError("OMDb-API-Key ungültig (401)") from exc
-            if "limit" not in str(data.get("Error", "")).lower():
-                raise RatingsError(f"OMDb-Fehler {exc.code}") from exc
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-            raise RatingsError(f"OMDb nicht erreichbar: {exc}") from exc
+            raise LimitReached("OMDb-Tageslimit erreicht – geht morgen automatisch weiter")
+        data = self._get(imdb_id)
         if data.get("Response") == "False":
             err = str(data.get("Error", ""))
             if "limit" in err.lower():
                 self.blocked_until = _next_utc_midnight()
-                raise LimitReached("OMDb-Tageslimit erreicht – geht morgen automatisch weiter")
-            if "invalid api key" in err.lower() or "no api key" in err.lower():
-                raise RatingsError("OMDb-API-Key ungültig")
+                raise LimitReached(self._error_text(err))
+            if any(k in err.lower() for k in ("invalid api key", "no api key", "unauthorized")):
+                raise RatingsError(self._error_text(err))
             entry = {"missing": True, "ts": time.time()}   # z.B. "Incorrect IMDb ID."
         else:
             entry = dict(parse_omdb(data), ts=time.time())

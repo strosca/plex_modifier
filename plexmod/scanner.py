@@ -75,6 +75,7 @@ class Scanner:
     def __init__(self, config, mediainfo, tmdb, ratings=None) -> None:
         self.ratings = ratings
         self._ratings_thread: Optional[threading.Thread] = None
+        self._ratings_timer: Optional[threading.Timer] = None
         self.config = config
         self.media = mediainfo
         self.tmdb = tmdb
@@ -711,6 +712,24 @@ class Scanner:
         m = self._sure_match(it)
         return m.get("imdb_id") if m else None
 
+    def _retry_ratings(self, delay: float) -> None:
+        """Später erneut versuchen (Key noch nicht aktiviert, Netz weg, Tageslimit)."""
+        if self._ratings_timer:
+            self._ratings_timer.cancel()
+        self._ratings_timer = threading.Timer(max(30.0, delay), self.start_ratings)
+        self._ratings_timer.daemon = True
+        self._ratings_timer.start()
+
+    def ratings_info(self) -> dict:
+        with self.lock:
+            cands = [it for it in self.items if self._sure_match(it) or it["parsed"].get("imdb")]
+            have = sum(1 for it in self.items if it.get("ratings"))
+        r = self.ratings
+        return {"enabled": bool(r and r.enabled), "with_ratings": have, "candidates": len(cands),
+                "movies": len(self.items), "error": r.last_error if r else None,
+                "blocked_until": r.blocked_until if r and r.blocked_until > time.time() else 0,
+                "running": bool(self._ratings_thread and self._ratings_thread.is_alive())}
+
     def start_ratings(self) -> None:
         if not self.ratings or not self.ratings.enabled:
             return
@@ -753,11 +772,17 @@ class Scanner:
                 except LimitReached as exc:
                     with self.lock:
                         self.status["ratings_note"] = str(exc)
+                    self.ratings.last_error = str(exc)
+                    self._retry_ratings(self.ratings.blocked_until - time.time())
                     break
                 except RatingsError as exc:
+                    print(f"[plex-modifier] Bewertungen: {exc}", flush=True)
+                    self.ratings.last_error = str(exc)
                     with self.lock:
-                        self.status["error"] = str(exc)
+                        self.status["ratings_note"] = str(exc)
+                    self._retry_ratings(600)   # z.B. Key erst später aktiviert
                     break
+                self.ratings.last_error = None
                 done += 1
                 with self.lock:
                     it["ratings"] = r

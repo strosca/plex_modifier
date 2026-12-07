@@ -386,6 +386,19 @@ def api_settings(app: App, req, q, body):
             "data_dir": str(app.config.data_dir), "capabilities": app.capabilities()}
 
 
+@route("GET", r"/api/ratings")
+def api_ratings_info(app: App, req, q, body):
+    return app.scanner.ratings_info()
+
+
+@route("POST", r"/api/ratings/check")
+def api_ratings_check(app: App, req, q, body):
+    ok, msg = app.ratings.check()
+    if ok:
+        app.scanner.start_ratings()
+    return dict(app.scanner.ratings_info(), ok=ok, message=msg)
+
+
 @route("POST", r"/api/settings")
 def api_settings_save(app: App, req, q, body):
     old_key = app.config["tmdb_api_key"]
@@ -394,6 +407,7 @@ def api_settings_save(app: App, req, q, body):
     app.config.update(body.get("settings") or {})
     if app.config["omdb_api_key"] != old_omdb:
         app.ratings.blocked_until = 0
+        app.ratings.last_error = None
         app.scanner.start_ratings()
     if app.config["tmdb_api_key"] != old_key:
         for it in app.scanner.items:

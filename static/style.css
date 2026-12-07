@@ -531,3 +531,8 @@ main { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
   .dcol .mini-poster { width: 52px; }
   .kv { grid-template-columns: auto minmax(0, 1fr); }
 }
+
+/* OMDb-Status in den Einstellungen */
+.omdb-state { margin-top: 8px; font-size: 12.5px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.omdb-state .good { color: var(--ok, #4ade80); }
+.omdb-state .bad { color: var(--err, #f87171); }
