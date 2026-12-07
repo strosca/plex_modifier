@@ -37,6 +37,7 @@ const I = {
   grid: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
   list: '<svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>',
   close: '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>',
   wand: '<svg viewBox="0 0 24 24"><path d="M4 20l9-9M14 4l1.5 3L19 8.5 15.5 10 14 13l-1.5-3L9 8.5 12.5 7z"/></svg>',
   edit: '<svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>',
@@ -600,11 +601,19 @@ function openModal(html, narrow = false) {
   $("#modal").classList.add("on"); syncLock();
   $$("[data-close]", box).forEach((b) => b.onclick = closeModal);
 }
-function closeModal() { $("#modal").classList.remove("on"); ID = null; syncLock(); }
+function closeModal() {
+  // „Anpassen“ aus dem Auto-Fix heraus: beim Schließen zurück zur Liste (mit Häkchen & Position)
+  const back = ID && AF_RETURN ? AF_RETURN : null;
+  $("#modal").classList.remove("on"); ID = null;
+  if (back) { openAutofix(back); return; }
+  AF_RETURN = null;
+  syncLock();
+}
 $("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
 
 /* ---------------- Identifizieren & umbenennen */
 let ID = null;
+let AF_RETURN = null; // Stand der Auto-Fix-Liste, solange daraus ein Film angepasst wird
 
 async function openIdentify(id) {
   closeDrawer();
@@ -635,7 +644,7 @@ async function openIdentify(id) {
 
   const fracs = [0.12, 0.32, 0.55, 0.78];
   openModal(`
-    <div class="m-head"><div style="min-width:0"><h3>Film identifizieren &amp; umbenennen</h3><div class="sub" title="${esc(cur)}">${esc(cur)}</div></div>
+    <div class="m-head">${AF_RETURN ? `<button class="btn small ghost" data-close title="Zurück zur Auto-Fix-Liste" style="flex:none">${I.back} Auto-Fix</button>` : ""}<div style="min-width:0"><h3>Film identifizieren &amp; umbenennen</h3><div class="sub" title="${esc(cur)}">${esc(cur)}</div></div>
       <div class="spacer"></div><button class="btn icon ghost" data-close>${I.close}</button></div>
     <div class="m-body"><div class="idgrid">
       <div>
@@ -843,11 +852,14 @@ async function matchOnly() {
 }
 
 /* ---------------- Auto-Fix */
-async function openAutofix() {
-  openModal(`<div class="m-head"><h3>Auto-Fix</h3><div class="spacer"></div><button class="btn icon ghost" data-close>${I.close}</button></div>
+async function openAutofix(restore = null) {
+  AF_RETURN = null;
+  if (!restore) openModal(`<div class="m-head"><h3>Auto-Fix</h3><div class="spacer"></div><button class="btn icon ghost" data-close>${I.close}</button></div>
     <div class="m-body"><div class="empty-state">Berechne Vorschläge …</div></div>`);
   let props;
   try { props = (await api("/api/autofix")).proposals; } catch (e) { toast(e.message, "err"); closeModal(); return; }
+  // vorherige Auswahl übernehmen; neue Einträge bekommen den Standard
+  const wasChecked = (p) => restore && p.id in restore.checked ? restore.checked[p.id] : p.status === "ready";
   const stLabel = { ready: ["ok", "bereit"], check: ["warn", "prüfen"], conflict: ["error", "Konflikt"], manual: ["", "manuell"] };
   const actionable = props.filter((p) => p.status === "ready" || p.status === "check");
   openModal(`
@@ -858,10 +870,10 @@ async function openAutofix() {
       <div class="toolbar" style="margin-top:0">
         <button class="btn small" id="af-all">Alle sicheren</button><button class="btn small ghost" id="af-none">Keine</button>
         <div class="spacer"></div>
-        <label style="display:flex;gap:8px;align-items:center;margin:0;color:var(--text);font-weight:500"><input type="checkbox" id="af-junk"> Junk-Dateien in Papierkorb</label>
+        <label style="display:flex;gap:8px;align-items:center;margin:0;color:var(--text);font-weight:500"><input type="checkbox" id="af-junk" ${restore && restore.junk ? "checked" : ""}> Junk-Dateien in Papierkorb</label>
       </div>
       <div class="table-wrap"><table class="af-table"><tbody>${props.map((p) => `<tr>
-        <td class="cb">${p.status === "ready" || p.status === "check" ? `<input type="checkbox" class="afcb" value="${p.id}" ${p.status === "ready" ? "checked" : ""}>` : ""}</td>
+        <td class="cb">${p.status === "ready" || p.status === "check" ? `<input type="checkbox" class="afcb" value="${p.id}" ${wasChecked(p) ? "checked" : ""}>` : ""}</td>
         <td style="width:90px"><span class="tag ${stLabel[p.status][0]}">${stLabel[p.status][1]}</span></td>
         <td><div class="rename" style="margin:0"><span class="from">${esc(p.from)}</span>${p.to ? `<span class="to">${esc(p.to)}/</span>` : ""}</div>
           ${p.reason ? `<div class="dim" style="font-size:12px;margin-top:3px">${esc(p.reason)}</div>` : ""}
@@ -875,8 +887,20 @@ async function openAutofix() {
   $$(".afcb").forEach((c) => c.onchange = upd);
   if ($("#af-all")) $("#af-all").onclick = () => { $$(".afcb").forEach((c) => c.checked = props.find((p) => p.id === c.value).status === "ready"); upd(); };
   if ($("#af-none")) $("#af-none").onclick = () => { $$(".afcb").forEach((c) => c.checked = false); upd(); };
-  $$("[data-edit]").forEach((b) => b.onclick = () => { closeModal(); openIdentify(b.dataset.edit); });
+  $$("[data-edit]").forEach((b) => b.onclick = () => {
+    const checked = {};
+    $$(".afcb").forEach((c) => { checked[c.value] = c.checked; });
+    AF_RETURN = { checked, junk: !!($("#af-junk") && $("#af-junk").checked),
+                  scroll: $(".m-body").scrollTop, edited: b.dataset.edit };
+    openIdentify(b.dataset.edit);
+  });
   upd();
+  if (restore) {
+    // an die alte Stelle zurück – bzw. zum angepassten Film, falls er noch in der Liste ist
+    const row = $(`[data-edit="${restore.edited}"]`);
+    if (row) row.closest("tr").scrollIntoView({ block: "center" });
+    else $(".m-body").scrollTop = restore.scroll;
+  }
   $("#af-apply").onclick = async () => {
     const ids = $$(".afcb:checked").map((c) => c.value);
     const btn = $("#af-apply"); btn.disabled = true; btn.textContent = "Wird umbenannt …";
