@@ -1,8 +1,10 @@
 """Minimaler TMDB-Client (themoviedb.org) mit persistentem Cache."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import socket
 import threading
 import time
 import urllib.error
@@ -15,6 +17,42 @@ from .naming import normalize_for_compare, similarity
 
 API = "https://api.themoviedb.org/3"
 IMG = "https://image.tmdb.org/t/p/"
+
+
+class _IPv4FirstHTTPSConnection(http.client.HTTPSConnection):
+    """Verbindet zuerst per IPv4, mit kurzem Timeout pro Adresse.
+
+    Python probiert (anders als curl/Browser) IPv6 und IPv4 nicht parallel. Ist IPv6 auf dem
+    Server kaputt, hängt sonst jede Anfrage bis zum Timeout, bevor IPv4 versucht wird.
+    """
+
+    def connect(self) -> None:
+        infos = socket.getaddrinfo(self.host, self.port, 0, socket.SOCK_STREAM)
+        infos.sort(key=lambda i: 0 if i[0] == socket.AF_INET else 1)
+        last_err: Optional[OSError] = None
+        sock = None
+        for family, stype, proto, _canon, addr in infos:
+            s = socket.socket(family, stype, proto)
+            s.settimeout(min(self.timeout or 10, 4))
+            try:
+                s.connect(addr)
+                sock = s
+                break
+            except OSError as exc:
+                last_err = exc
+                s.close()
+        if sock is None:
+            raise last_err or OSError(f"Keine Verbindung zu {self.host}")
+        sock.settimeout(self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _IPv4FirstHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_IPv4FirstHTTPSConnection, req, context=self._context)
+
+
+_OPENER = urllib.request.build_opener(_IPv4FirstHandler())
 
 
 class TmdbError(Exception):
@@ -62,7 +100,7 @@ class Tmdb:
         req = urllib.request.Request(url, headers=headers)
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(req, timeout=12) as resp:
+                with _OPENER.open(req, timeout=12) as resp:
                     return json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 if exc.code == 429 and attempt < 2:

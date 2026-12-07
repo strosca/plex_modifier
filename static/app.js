@@ -96,7 +96,7 @@ async function poll() {
 /* ================================================================== Rendering */
 function render() {
   $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === S.view));
-  $("#libs").textContent = (S.stats.libraries || []).join("  ·  ") || "Keine Bibliothek gefunden";
+  $("#libs").textContent = (S.caps.version ? `v${S.caps.version}  ·  ` : "") + ((S.stats.libraries || []).join("  ·  ") || "Keine Bibliothek gefunden");
   $("#c-library").textContent = S.stats.movies ?? "";
   $("#c-problems").textContent = S.stats.needs_fix || "";
   $("#c-duplicates").textContent = S.stats.duplicates || "";
@@ -852,6 +852,9 @@ async function openSettings() {
     <div class="m-head"><h3>Einstellungen</h3><div class="spacer"></div><button class="btn icon ghost" data-close>${I.close}</button></div>
     <div class="m-body">
       <div class="tags" style="margin-bottom:18px">${yes(c.ffprobe, "ffprobe")}${yes(c.ffmpeg, "ffmpeg")}${yes(c.tmdb, "TMDB")}${yes(c.plex, "Plex")}<span class="tag">v${esc(c.version)}</span></div>
+      <div style="display:flex;gap:12px;align-items:center;margin:-6px 0 20px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel)">
+        <div style="flex:1;font-size:12.5px" class="muted">Nach einem Update: alle Filme mit der aktuellen Logik neu bewerten (TMDB-Zuordnungen &amp; Cache verwerfen, Mediainfos bleiben).</div>
+        <button class="btn small" id="s-full">${I.undo} Alles neu abgleichen</button></div>
       <div class="settings-grid">
         <div class="full"><label>Plex-Hauptordner</label><input id="s-plex_root" value="${esc(s.plex_root)}">
           <div class="help">Erkannte Film-Bibliotheken: ${d.detected_libraries.map((l) => `<code>${esc(l)}</code>`).join(", ") || "<b>keine</b>"}<br>Unterordner mit „Film/Movie/Kino“ im Namen werden automatisch erkannt, Serien/Musik übersprungen.</div></div>
@@ -874,9 +877,6 @@ async function openSettings() {
         <div><label>Login-Passwort</label><input id="s-auth_password" type="password" value="${esc(s.auth_password)}" autocomplete="new-password"></div>
         <div><label>Port</label><input id="s-port" value="${esc(s.port)}"><div class="help">Wirkt nach Neustart; belegt → nächster freier.</div></div>
         <div><label>Datenverzeichnis</label><input value="${esc(d.data_dir)}" disabled></div>
-        <div class="full"><label>Neu abgleichen</label>
-          <button class="btn" id="s-full">${I.undo} Alles neu abgleichen (TMDB-Zuordnungen &amp; Cache verwerfen)</button>
-          <div class="help">Normales „Scannen“ liest die Ordner neu, behält aber gefundene TMDB-Treffer. Das hier bewertet alle Filme von Grund auf neu – sinnvoll nach einem Update. Mediainfos bleiben erhalten.</div></div>
       </div>
     </div>
     <div class="m-foot"><div class="spacer"></div><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="s-save">Speichern</button></div>`, true);
