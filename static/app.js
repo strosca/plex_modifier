@@ -253,16 +253,16 @@ function renderLibraryResults() {
       </div>`).join("")}</div>`;
   } else {
     box.innerHTML = `<div class="table-wrap"><table>
-      <thead><tr><th></th><th>Titel</th><th>Jahr</th><th>Auflösung</th><th>Laufzeit</th><th>Größe</th><th>Pfad</th><th>Probleme</th></tr></thead>
+      <thead><tr><th></th><th>Titel</th><th>Jahr</th><th class="hide-m">Auflösung</th><th class="hide-m">Laufzeit</th><th>Größe</th><th class="hide-m">Pfad</th><th class="hide-m">Probleme</th></tr></thead>
       <tbody>${list.map((it) => `<tr data-id="${it.id}">
         <td><span class="sdot ${it.status}"></span></td>
         <td><b>${esc(it.title || it.primary)}</b>${it.edition ? ` <span class="dim">· ${esc(it.edition)}</span>` : ""}</td>
         <td>${it.year || '<span class="dim">–</span>'}</td>
-        <td>${esc(it.resolution || "")}${it.hdr ? ' <span class="tag">HDR</span>' : ""}</td>
-        <td class="dim">${fmtDur(it.duration)}</td>
+        <td class="hide-m">${esc(it.resolution || "")}${it.hdr ? ' <span class="tag">HDR</span>' : ""}</td>
+        <td class="dim hide-m">${fmtDur(it.duration)}</td>
         <td>${fmtSize(it.size)}</td>
-        <td class="path" title="${esc(it.dir ? it.dir + "/" + it.primary : it.primary)}">${esc(it.dir ? it.dir + "/" + it.primary : it.primary)}</td>
-        <td><div class="tags">${issueTags(it.issues, true)}</div></td></tr>`).join("")}</tbody></table></div>`;
+        <td class="path hide-m" title="${esc(it.dir ? it.dir + "/" + it.primary : it.primary)}">${esc(it.dir ? it.dir + "/" + it.primary : it.primary)}</td>
+        <td class="hide-m"><div class="tags">${issueTags(it.issues, true)}</div></td></tr>`).join("")}</tbody></table></div>`;
   }
   $$("[data-id]", box).forEach((el) => el.onclick = () => openDetail(el.dataset.id));
 }
@@ -291,7 +291,7 @@ function renderProblems(main) {
   if (S.empty.length) {
     html += `<div class="section-h"><h2>Leere Ordner</h2><span class="count">${S.empty.length}</span><div class="spacer"></div>
       <button class="btn small danger" id="empty-trash">${I.trash} Ausgewählte in Papierkorb</button></div>
-      <div class="table-wrap"><table class="af-table"><tbody>${S.empty.map((e) => `<tr>
+      <div class="table-wrap"><table class="af-table ed-table"><tbody>${S.empty.map((e) => `<tr>
         <td class="cb"><input type="checkbox" class="ecb" value="${e.id}" checked></td>
         <td class="mono">${esc(e.rel)}</td><td class="dim">${e.files} Datei(en)${e.has_extras ? " · Extras-Ordner" : ""}</td><td class="dim">${fmtSize(e.size)}</td></tr>`).join("")}
       </tbody></table></div>`;
@@ -515,7 +515,7 @@ async function plexRefresh() {
 async function openDetail(id) {
   S.drawerId = id;
   $("#drawer-body").innerHTML = `<div class="d-hero"><div class="mini-poster shimmer"></div></div>`;
-  $("#drawer").classList.add("on"); $("#scrim").classList.add("on");
+  $("#drawer").classList.add("on"); $("#scrim").classList.add("on"); syncLock();
   let d;
   try { d = await api(`/api/item/${id}`); } catch (e) { $("#drawer-body").innerHTML = `<div class="d-body"><div class="alert err">${esc(e.message)}</div></div>`; return; }
   const m = d.match || {};
@@ -584,17 +584,23 @@ async function openDetail(id) {
   $$("[data-dup]").forEach((el) => el.onclick = () => openDetail(el.dataset.dup));
 }
 
-function closeDrawer() { S.drawerId = null; $("#drawer").classList.remove("on"); $("#scrim").classList.remove("on"); }
+function closeDrawer() { S.drawerId = null; $("#drawer").classList.remove("on"); $("#scrim").classList.remove("on"); syncLock(); }
+
+/* Hintergrund sperren, solange ein Overlay offen ist (sonst scrollt iOS die Seite dahinter mit) */
+function syncLock() {
+  const open = $("#drawer").classList.contains("on") || $("#modal").classList.contains("on") || !!$(".lightbox");
+  document.documentElement.classList.toggle("lock", open);
+}
 
 /* ================================================================== Modal */
 function openModal(html, narrow = false) {
   const box = $("#modal-box");
   box.className = "modal" + (narrow ? " narrow" : "");
   box.innerHTML = html;
-  $("#modal").classList.add("on");
+  $("#modal").classList.add("on"); syncLock();
   $$("[data-close]", box).forEach((b) => b.onclick = closeModal);
 }
-function closeModal() { $("#modal").classList.remove("on"); ID = null; }
+function closeModal() { $("#modal").classList.remove("on"); ID = null; syncLock(); }
 $("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
 
 /* ---------------- Identifizieren & umbenennen */
