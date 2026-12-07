@@ -331,6 +331,17 @@ def parse_mediathek(stem: str, folder: Optional[str] = None) -> Optional[dict]:
     """
     if YEAR_RE.search(stem) and re.search(r"\((?:1[89]|20)\d{2}\)", stem):
         return None  # sieht schon nach "Titel (Jahr)" aus
+    # Bindestriche, die keine MediathekView-Trenner sind, vorher entfernen:
+    #  - Plex-Tags wie "{edition-Extended Cut}", "{tmdb-123}" und [Klammer-Zusätze]
+    #  - reine Release-Tag-Wörter wie "GER-ENG", "DL-AC3"
+    stem = re.sub(r"\s*\{[^}]*\}|\s*\[[^\]]*\]", "", stem).strip()
+    def _tag_word(w: str) -> bool:
+        parts = [p for p in w.split("-") if p]
+        return "-" in w and len(parts) >= 2 and all(_is_junk_token(p) for p in parts)
+
+    stem = " ".join(w for w in stem.split(" ") if not _tag_word(w)).strip()
+    if not stem:
+        return None
     if folder and len(folder) > 2 and stem.lower().startswith(folder.lower() + "-"):
         rest_str = stem[len(folder) + 1:]
         num = re.search(r"-(\d{1,4})$", rest_str)
@@ -352,6 +363,9 @@ def parse_mediathek(stem: str, folder: Optional[str] = None) -> Optional[dict]:
 def _mediathek_result(thema: str, rest: list, number: Optional[str], stem: str) -> Optional[dict]:
     thema = thema.strip()
     rest = [p.strip() for p in rest]
+    # "Titel" nur aus Release-Tags (z.B. "ENG", "x264") -> kein MediathekView-Name
+    if all(all(_is_junk_token(w) for w in re.split(r"[\s-]+", p) if w) for p in rest):
+        return None
     cands: list[str] = []
 
     def add(t):

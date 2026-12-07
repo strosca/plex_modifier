@@ -27,8 +27,16 @@ class ParseTests(unittest.TestCase):
 
     def test_no_false_positives(self):
         for n in ["Spider-Man (2002).mkv", "Ant-Man.mkv", "The.Matrix.1999.1080p.BluRay.x264-GROUP.mkv",
-                  "Der Herr der Ringe - Die Gefährten (2001).mkv", "X-Men - Zukunft ist Vergangenheit (2014).mkv"]:
+                  "Der Herr der Ringe - Die Gefährten (2001).mkv", "X-Men - Zukunft ist Vergangenheit (2014).mkv",
+                  # Release-Tags / Plex-Tags mit Bindestrich sind keine MediathekView-Trenner
+                  "Arielle 2 - Sehnsucht nach dem Meer GER-ENG.mkv",
+                  "Der Herr der Ringe 3 - Die Rückkehr des Königs {edition-Extended Cut}.mkv",
+                  "Findet Nemo - Das Original DL-AC3.mkv"]:
             self.assertNotIn("mediathek", N.parse_name(n), n)
+        p = N.parse_name("Arielle 2 - Sehnsucht nach dem Meer GER-ENG.mkv")
+        self.assertEqual(p["title"], "Arielle 2 - Sehnsucht nach dem Meer")
+        p = N.parse_name("Der Herr der Ringe 3 - Die Rückkehr des Königs {edition-Extended Cut}.mkv")
+        self.assertEqual((p["title"], p["edition"]), ("Der Herr der Ringe 3 - Die Rückkehr des Königs", "Extended Cut"))
 
     def test_clean(self):
         self.assertEqual(N.clean_broadcast_title("Spielfilm: Der Name der Rose (Audiodeskription)"), "Der Name der Rose")
