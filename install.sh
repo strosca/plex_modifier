@@ -143,6 +143,22 @@ for _ in $(seq 1 20); do
 done
 REAL_PORT="$(cat "$DATA_DIR/port" 2>/dev/null || echo "$PORT")"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$INSTALL_DIR/plexmod/__init__.py")"
+PORT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("port", 8787))' "$DATA_DIR/config.json" 2>/dev/null || echo "$PORT")"
+c_ok "Installierte Version: $VERSION"
+
+# Läuft noch eine von Hand gestartete (alte) Instanz? Die würde den Port blockieren.
+MAINPID="$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || echo 0)"
+OTHERS="$(pgrep -f -- '-m plexmod' | grep -vx "$MAINPID" | grep -vx "$$" || true)"
+if [[ -n "$OTHERS" ]]; then
+  echo
+  c_warn "Es läuft noch eine andere Plex-Modifier-Instanz (PID: $(echo $OTHERS | tr '\n' ' '))."
+  c_warn "Die ist vermutlich alt und belegt Port $PORT. Beenden mit:  sudo kill $(echo $OTHERS | tr '\n' ' ')"
+  c_warn "danach:  sudo systemctl restart $SERVICE"
+fi
+if [[ "$REAL_PORT" != "$PORT" ]]; then
+  c_warn "Port $PORT war belegt – der Dienst läuft auf $REAL_PORT."
+fi
 echo
 c_ok "Fertig!  Web-Oberfläche:  http://${IP:-localhost}:${REAL_PORT}/"
 echo "   Logs:      journalctl -u $SERVICE -f"
