@@ -67,6 +67,7 @@ class Tmdb:
         self._cache: dict = {}
         self._dirty = False
         self._last_call = 0.0
+        self._rate_lock = threading.Lock()
         if self.cache_path.exists():
             try:
                 self._cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
@@ -92,11 +93,12 @@ class Tmdb:
         else:
             params["api_key"] = key
         url = f"{API}{path}?{urllib.parse.urlencode(params)}"
-        # sanftes Rate-Limit
-        wait = 0.03 - (time.time() - self._last_call)
-        if wait > 0:
-            time.sleep(wait)
-        self._last_call = time.time()
+        # Rate-Limit über alle Threads: max. ~35 Anfragen/s (TMDB erlaubt ca. 40-50/s)
+        with self._rate_lock:
+            wait = 0.028 - (time.time() - self._last_call)
+            if wait > 0:
+                time.sleep(wait)
+            self._last_call = time.time()
         req = urllib.request.Request(url, headers=headers)
         for attempt in range(3):
             try:
@@ -247,13 +249,20 @@ class Tmdb:
             return None
         # Laufzeitabgleich für die besten Kandidaten
         scored.sort(key=lambda x: -x[0])
-        seen, rescored = set(), []
+        uniq, seen = [], set()
         for sim, r in scored:
-            if r["id"] in seen:
-                continue
-            seen.add(r["id"])
+            if r["id"] not in seen:
+                seen.add(r["id"])
+                uniq.append((sim, r))
+        top = uniq[0][0]
+        runner_up = uniq[1][0] if len(uniq) > 1 else 0.0
+        # Laufzeit nur abfragen, wenn sie etwas entscheiden kann (spart Anfragen):
+        # kein Jahr im Namen, unsicherer Titel oder knapper Zweitplatzierter
+        need_runtime = bool(duration) and (not year or top < 0.9 or runner_up >= top - 0.15)
+        rescored = []
+        for sim, r in uniq:
             r = dict(r)
-            if duration and len(rescored) < 3 and sim >= 0.5:
+            if need_runtime and len(rescored) < 3 and sim >= 0.5 and sim >= top - 0.2:
                 try:
                     det = self.details(r["id"])
                     r["runtime"], r["imdb_id"] = det.get("runtime"), det.get("imdb_id")

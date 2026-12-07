@@ -7,6 +7,7 @@ import re
 import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
@@ -610,35 +611,46 @@ class Scanner:
             self.status.update(enriching=True, enrich_done=0, enrich_total=len(todo),
                                message=f"TMDB-Abgleich: 0/{len(todo)}")
         done = 0
+        stop = threading.Event()
+
+        def lookup(it):
+            if stop.is_set():
+                return it, None, None
+            p = it["parsed"]
+            if N.is_unclear_title(p["title"]) and not p.get("tmdb"):
+                return it, None, "skip"
+            try:
+                m = self.tmdb.best_match(p["title"], p["year"], p.get("tmdb"),
+                                         alt_titles=tuple(p.get("alt_titles") or ()),
+                                         duration=it.get("duration"),
+                                         truncated=bool(p.get("truncated")))
+                return it, m, None
+            except TmdbError as exc:
+                stop.set()
+                return it, None, exc
+
         try:
-            for it in todo:
-                p = it["parsed"]
-                if N.is_unclear_title(p["title"]) and not p.get("tmdb"):
-                    done += 1
+            # mehrere Filme gleichzeitig – die Drosselung im TMDB-Client hält das Limit ein
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                for it, m, err in pool.map(lookup, todo):
+                    if isinstance(err, TmdbError):
+                        with self.lock:
+                            self.status["error"] = str(err)
+                        continue
                     with self.lock:
+                        if err != "skip" and not stop.is_set():
+                            if m and m.get("confidence", 0) >= 0.55:
+                                it["match"] = m
+                            else:
+                                it["match_failed"] = True
+                            self._evaluate(it)
+                        done += 1
+                        self.status["message"] = f"TMDB-Abgleich: {done}/{len(todo)}"
                         self.status["enrich_done"] = done
-                    continue
-                try:
-                    m = self.tmdb.best_match(p["title"], p["year"], p.get("tmdb"),
-                                             alt_titles=tuple(p.get("alt_titles") or ()),
-                                             duration=it.get("duration"),
-                                             truncated=bool(p.get("truncated")))
-                except TmdbError as exc:
-                    with self.lock:
-                        self.status["error"] = str(exc)
-                    break
-                with self.lock:
-                    if m and m.get("confidence", 0) >= 0.55:
-                        it["match"] = m
-                    else:
-                        it["match_failed"] = True
-                    self._evaluate(it)
-                    done += 1
-                    self.status["message"] = f"TMDB-Abgleich: {done}/{len(todo)}"
-                    self.status["enrich_done"] = done
-                    if done % 20 == 0:
-                        self.duplicates = self._find_duplicates(self.items)
-                        self.version += 1
+                        if done % 25 == 0:
+                            self.duplicates = self._find_duplicates(self.items)
+                            self.version += 1
+                    if done % 25 == 0:
                         self.tmdb.flush()
         finally:
             with self.lock:
