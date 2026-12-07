@@ -630,18 +630,31 @@ class Scanner:
             for f in it["files"]:
                 if f["size"] > 200_000_000:
                     by_size.setdefault(f["size"], []).append(it)
-        out = []
-        seen_sets = []
-        for key, its in groups.items():
-            if len(its) > 1 and not any({i["id"] for i in its} <= s for s in seen_sets):
-                out.append({"key": key, "kind": "title", "items": [i["id"] for i in its]})
-                seen_sets.append({i["id"] for i in its})
-        for size, its in by_size.items():
-            ids = {i["id"] for i in its}
-            if len(ids) > 1 and not any(ids <= s for s in seen_sets):
-                out.append({"key": f"size:{size}", "kind": "size", "items": sorted(ids)})
-                seen_sets.append(ids)
-        dup_ids = set().union(*seen_sets) if seen_sets else set()
+        # Alle Hinweise (TMDB-ID, Titel+Jahr, Zielordner, Dateigröße) zu einer Gruppe pro Film
+        # zusammenführen – überlappende Gruppen werden verschmolzen, nie doppelt angezeigt.
+        parent: dict[str, str] = {}
+
+        def find(x: str) -> str:
+            while parent.setdefault(x, x) != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        cands = [(key, "title", [i["id"] for i in its]) for key, its in groups.items()]
+        cands += [(f"size:{size}", "size", [i["id"] for i in its]) for size, its in by_size.items()]
+        cands = [(k, kind, list(dict.fromkeys(ids))) for k, kind, ids in cands]
+        cands = [c for c in cands if len(c[2]) > 1]
+        for _, _, ids in cands:
+            for other in ids[1:]:
+                parent[find(other)] = find(ids[0])
+        merged: dict[str, dict] = {}
+        for key, kind, ids in cands:
+            g = merged.setdefault(find(ids[0]), {"key": key, "kind": kind, "items": []})
+            if kind == "title":
+                g["kind"] = "title"  # Titel-Treffer ist aussagekräftiger als nur gleiche Größe
+            g["items"].extend(i for i in ids if i not in g["items"])
+        out = list(merged.values())
+        dup_ids = {i for g in out for i in g["items"]}
         for it in items:
             it["issues"] = [i for i in it["issues"] if i["code"] != "duplicate"]
             if it["id"] in dup_ids:

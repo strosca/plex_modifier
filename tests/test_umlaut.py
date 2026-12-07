@@ -41,6 +41,53 @@ class UmlautTests(unittest.TestCase):
         self.assertIn("Bärenbrüder", calls)
 
 
+class VariantTests(unittest.TestCase):
+    def test_variants(self):
+        from plexmod.naming import query_variants
+        self.assertEqual(query_variants("Leroy und Stitch")[0], "Leroy & Stitch")
+        self.assertIn("Fast and Furious 7", query_variants("Fast & Furious 7"))
+        self.assertIn("Rocky II", query_variants("Rocky 2"))
+        self.assertIn("Bambi 2", query_variants("Bambi 2 - Der Herr der Wälder"))
+        self.assertIn("Harry Potter 2", query_variants("Harry Potter Teil 2"))
+        self.assertIn("Der weiße Hai", query_variants("Der weisse Hai"))
+        self.assertEqual(query_variants("Matrix"), [])
+
+    def test_compare(self):
+        self.assertEqual(similarity("Leroy und Stitch", "Leroy & Stitch"), 1.0)
+        self.assertEqual(similarity("Fast and Furious", "Fast & Furious"), 1.0)
+        self.assertGreaterEqual(similarity("Spiderman", "Spider-Man"), 0.95)
+        self.assertEqual(similarity("Der weisse Hai", "Der weiße Hai"), 1.0)
+
+    def test_tmdb_and_variant(self):
+        calls = []
+
+        def fake(path, params):
+            calls.append(params["query"])
+            m = {"id": 11544, "title": "Leroy & Stitch", "original_title": "Leroy & Stitch",
+                 "release_date": "2006-06-23", "popularity": 15}
+            return {"results": [m] if "&" in params["query"] else []}  # wie TMDB: "und" findet nichts
+
+        t = Tmdb(Path(tempfile.mkdtemp()), {"tmdb_api_key": "x", "tmdb_language": "de-DE"})
+        t._request = fake
+        self.assertEqual([r["title"] for r in t.search("Leroy und Stitch")], ["Leroy & Stitch"])
+        m = t.best_match("Leroy und Stitch", None)
+        self.assertEqual(m["id"], 11544)
+        self.assertGreaterEqual(m["confidence"], 0.85)
+
+    def test_exact_hit_stops_early(self):
+        calls = []
+
+        def fake(path, params):
+            calls.append(params["query"])
+            return {"results": [{"id": 1, "title": "Fast & Furious 7", "original_title": "Furious 7",
+                                 "release_date": "2015-04-01", "popularity": 50}]}
+
+        t = Tmdb(Path(tempfile.mkdtemp()), {"tmdb_api_key": "x", "tmdb_language": "de-DE"})
+        t._request = fake
+        t.best_match("Fast & Furious 7", None)  # ohne Jahr: trotzdem nur eine Anfrage
+        self.assertEqual(calls, ["Fast & Furious 7"])
+
+
 class NumberTests(unittest.TestCase):
     def test_compare(self):
         from plexmod.naming import number_variant

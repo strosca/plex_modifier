@@ -58,5 +58,21 @@ class TargetExistsTest(unittest.TestCase):
         self.assertTrue((self.lib / "Honig im Kopf" / "Honig im Kopf.mkv").exists())
 
 
+class MergeGroupsTest(TargetExistsTest):
+    def test_overlapping_groups_are_one(self):
+        # 3 Kopien: zwei per Titel+Jahr gleich, die dritte nur per TMDB-Treffer -> eine Gruppe, nicht zwei
+        its = self.make(["Die Tribute von Panem - Mockingjay Teil 2 (2015)/Die Tribute von Panem - Mockingjay Teil 2 (2015).mkv",
+                         "Die.Tribute.von.Panem.Mockingjay.Teil.2.HQX (2015)/Die.Tribute.von.Panem.Mockingjay.Teil.2.HQX (2015).mkv",
+                         "Die Tribute von Panem - The Hunger Games Mockingjay Teil 2 (2015)/x.mkv"])
+        m = {"id": 131634, "title": "Die Tribute von Panem - Mockingjay Teil 2", "original_title": "The Hunger Games: Mockingjay - Part 2",
+             "year": 2015, "confidence": 0.95}
+        for i, it in enumerate(its.values()):
+            # eine Kopie nur mit 85 % -> per TMDB nur 2 verbunden, per Zielordner aber alle 3
+            self.app.scanner.set_match(it, dict(m, confidence=0.85 if i == 2 else 0.95))
+        dups = self.app.scanner.duplicates
+        self.assertEqual(len(dups), 1, dups)
+        self.assertEqual(len(dups[0]["items"]), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

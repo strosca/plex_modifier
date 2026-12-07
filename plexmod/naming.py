@@ -528,6 +528,53 @@ def number_variant(title: str) -> Optional[str]:
     return out if out != title else None
 
 
+_ROMANS = {2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI", 7: "VII", 8: "VIII", 9: "IX", 10: "X"}
+
+
+def _and_to_amp(t: str) -> str:
+    return re.sub(r"\s+(?:und|and)\s+", " & ", t, flags=re.I)
+
+
+def _ss_to_sz(t: str) -> str:
+    # "Weiss" -> "Weiß", "Strasse" -> "Straße" (nur nach Vokal, am Wortende bzw. vor e/en)
+    return re.sub(r"(?<=[aeiouäöüAEIOUÄÖÜ])ss(?=\b|e\b|en\b)", "ß", t)
+
+
+def query_variants(title: str) -> list:
+    """Andere Schreibweisen eines Titels für die TMDB-Suche – wahrscheinlichste zuerst.
+
+    TMDB findet nur, was (fast) wörtlich im Titel steht: "Leroy und Stitch" findet "Leroy & Stitch"
+    nicht, "Baerenbrueder" nicht "Bärenbrüder". Bewertet wird später immer gegen den echten Namen.
+    """
+    t = (title or "").strip()
+    out: list = []
+
+    def add(v):
+        v = re.sub(r"\s+", " ", v or "").strip(" -:")
+        if v and v != t and v not in out and len(v) >= 2:
+            out.append(v)
+
+    if re.search(r"\s(?:und|and)\s", t, re.I):
+        add(_and_to_amp(t))                                   # "Leroy und Stitch" -> "Leroy & Stitch"
+    if "&" in t:
+        add(t.replace("&", "und"))
+        add(t.replace("&", "and"))
+    add(umlaut_variant(t))                                    # "Baerenbrueder" -> "Bärenbrüder"
+    main = SUBTITLE_SPLIT_RE.split(t, 1)[0].strip()
+    if main != t and len(main) >= 3:
+        add(main)                                             # "Bambi 2 - Der Herr der Wälder" -> "Bambi 2"
+    add(re.sub(r"\b(?:teil|part)\s+(?=\d)", "", t, flags=re.I))  # "Harry Potter Teil 2" -> "... 2"
+    add(re.sub(r"\b([2-9]|10)\b(?=\s*(?:$|[-–:]))",           # "Rocky 2" -> "Rocky II"
+               lambda m: _ROMANS[int(m.group(1))], t))
+    add(number_variant(t))                                    # "Oceans 11" -> "Oceans Eleven"
+    add(re.sub(r"['’`´]", "", t))                             # "Ocean's" -> "Oceans"
+    add(_ss_to_sz(t))                                         # "Weiss" -> "Weiß"
+    # alles zusammen ("Baeren und Schluessel" -> "Bären & Schlüssel")
+    combo = _ss_to_sz(umlaut_variant(_and_to_amp(t)) or _and_to_amp(t))
+    add(combo)
+    return out
+
+
 def normalize_for_compare(title: str) -> str:
     # Umlaute als ae/oe/ue: "Bärenbrüder" == "Baerenbrueder"
     t = unicodedata.normalize("NFC", title or "").translate(UMLAUT_TO_ASCII)
@@ -537,6 +584,10 @@ def normalize_for_compare(title: str) -> str:
     t = re.sub(r"['’`´]", "", t)  # "Ocean's" == "Oceans"
     t = re.sub(r"^(the|der|die|das|a|an|le|la|les|el)\s+", "", t)
     t = re.sub(r"[^a-z0-9]+", " ", t)
+    # gleichbedeutende Wörter: "Leroy und Stitch" == "Leroy & Stitch", "Batman vs. Superman" == "versus"
+    t = re.sub(r"\bund\b", "and", t)
+    t = re.sub(r"\bversus\b", "vs", t)
+    t = re.sub(r"\bmr\b", "mister", t)
     # Fortsetzungen vereinheitlichen: "Bambi II" = "Bambi 2", "Teil 2"/"Part 2" = "2"
     t = _NUMBER_WORD_RE.sub(lambda m: NUMBER_WORDS[m.group(1)], t)
     t = re.sub(r"\b(teil|part|chapter|kapitel|episode)\s+(?=\d)", "", t)
@@ -555,6 +606,8 @@ def similarity(a: str, b: str) -> float:
         return 0.0
     if na == nb:
         return 1.0
+    if na.replace(" ", "") == nb.replace(" ", ""):
+        return 0.98  # nur Leerzeichen/Bindestriche anders: "Spiderman" / "Spider-Man"
     best = SequenceMatcher(None, na, nb).ratio()
     # Haupttitel ohne Untertitel vergleichen (in beide Richtungen)
     for x, y in ((a, b), (b, a)):

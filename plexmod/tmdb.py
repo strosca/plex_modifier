@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
-from .naming import normalize_for_compare, number_variant, similarity, umlaut_variant
+from .naming import normalize_for_compare, query_variants, similarity
 
 API = "https://api.themoviedb.org/3"
 IMG = "https://image.tmdb.org/t/p/"
@@ -162,6 +162,18 @@ class Tmdb:
         }
 
     def search(self, query: str, year: Optional[int] = None) -> list[dict]:
+        """Suche (z.B. im Dialog). Nichts gefunden -> andere Schreibweisen probieren
+        ("Leroy und Stitch" -> "Leroy & Stitch", "Baerenbrueder" -> "Bärenbrüder")."""
+        results = self._search_raw(query, year)
+        if not results:
+            # außerhalb des Caches, damit auch alte leere Cache-Einträge davon profitieren
+            for variant in query_variants(query)[:6]:
+                results = self._search_raw(variant, year)
+                if results:
+                    break
+        return results
+
+    def _search_raw(self, query: str, year: Optional[int] = None) -> list[dict]:
         query = (query or "").strip()
         if not query:
             return []
@@ -180,16 +192,7 @@ class Tmdb:
                 results = [self._slim(r) for r in data.get("results", [])[:20]]
             return results
 
-        results = self._cached(key, run)
-        if not results:
-            # nichts gefunden -> mit Umlauten erneut ("Baerenbrueder" -> "Bärenbrüder");
-            # außerhalb des Caches, damit auch alte leere Cache-Einträge davon profitieren
-            for variant in (umlaut_variant(query), number_variant(query)):
-                if variant:
-                    results = self.search(variant, year)
-                    if results:
-                        break
-        return results
+        return self._cached(key, run)
 
     def details(self, movie_id: int) -> dict:
         key = f"d|{self.lang}|{movie_id}"
@@ -233,29 +236,36 @@ class Tmdb:
                 return d
             except TmdbError:
                 pass
-        queries = []
-        for q in (title, *alt_titles):
-            # jeweils direkt dahinter die Umlaut-Schreibweise ("Baerenbrueder" -> "Bärenbrüder")
-            # und ausgeschriebene Zahlen ("Oceans 11" -> "Oceans Eleven")
-            for cand in (q, umlaut_variant(q) if q else None, number_variant(q) if q else None):
-                if cand and cand not in queries:
-                    queries.append(cand)
+        # (Suchbegriff, eigentlicher Titel, Abzug): erst der Titel, dann seine Schreibvarianten
+        # ("Leroy und Stitch" -> "Leroy & Stitch"), dann weitere Kandidaten (z.B. MediathekView)
+        queries: list[tuple[str, str, float]] = []
+        seen_q: set = set()
+        for si, src in enumerate(t for t in (title, *alt_titles) if t):
+            limit = 7 if si == 0 else 3
+            for vi, q in enumerate([src, *query_variants(src)][:limit]):
+                if q.lower() not in seen_q:
+                    seen_q.add(q.lower())
+                    queries.append((q, src, 0.03 * si + (0.01 if vi else 0.0)))
         if not queries:
             return None
         scored: list[tuple[float, dict]] = []
-        for qi, query in enumerate(queries[:5]):
-            results = self.search(query, year)
+        best_raw = 0.0
+        for query, src, penalty in queries[:12]:
+            results = self._search_raw(query, year)
             for r in results[:10]:
-                sim = self._title_score(query, r, truncated)
+                raw = max(self._title_score(src, r, truncated), self._title_score(query, r, truncated) - 0.02)
+                best_raw = max(best_raw, raw)
+                sim = raw
                 if year and r["year"]:
                     diff = abs(year - r["year"])
                     sim -= 0.0 if diff == 0 else (0.08 if diff == 1 else 0.4)
                 elif not year:
                     sim -= 0.12
-                sim -= 0.03 * qi  # spätere Kandidaten minimal abwerten
+                sim -= penalty  # spätere Kandidaten minimal abwerten
                 sim += min(r["popularity"], 100) / 5000  # minimaler Tiebreaker
                 scored.append((sim, r))
-            if scored and max(s for s, _ in scored) >= 0.95:
+            # Titel praktisch exakt gefunden -> keine weiteren Schreibweisen nötig (spart Anfragen)
+            if best_raw >= 0.95:
                 break
         if not scored:
             return None
