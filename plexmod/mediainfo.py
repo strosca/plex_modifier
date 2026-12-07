@@ -8,6 +8,7 @@ import queue
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -19,6 +20,44 @@ def file_key(path: Path) -> Optional[str]:
     except OSError:
         return None
     return f"{st.st_dev}:{st.st_ino}:{st.st_size}:{int(st.st_mtime)}"
+
+
+ERROR_RETRY = 600  # fehlgeschlagene Analysen nach 10 min erneut versuchen
+
+
+def parse_hms(value) -> float:
+    """'01:19:23.123000000' (MKV-Tag DURATION) -> Sekunden."""
+    try:
+        parts = str(value).strip().split(":")
+        sec = 0.0
+        for part in parts:
+            sec = sec * 60 + float(part)
+        return sec
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def extract_duration(data: dict) -> int:
+    """Laufzeit aus ffprobe-JSON: Container, sonst längste Spur (Feld oder MKV-Tag DURATION)."""
+    try:
+        dur = float((data.get("format") or {}).get("duration") or 0)
+    except (TypeError, ValueError):
+        dur = 0.0
+    if dur <= 0:
+        for st in data.get("streams", []):
+            cand = 0.0
+            try:
+                cand = float(st.get("duration") or 0)
+            except (TypeError, ValueError):
+                pass
+            if cand <= 0:
+                tags = st.get("tags") or {}
+                for k, v in tags.items():
+                    if k.upper().startswith("DURATION"):
+                        cand = parse_hms(v)
+                        break
+            dur = max(dur, cand)
+    return round(dur)
 
 
 class MediaInfo:
@@ -39,6 +78,9 @@ class MediaInfo:
                 self._cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 self._cache = {}
+            # Fehler und Einträge ohne Laufzeit (ältere Versionen) neu analysieren
+            self._cache = {k: v for k, v in self._cache.items()
+                           if isinstance(v, dict) and not v.get("error") and v.get("duration")}
         if self.ffprobe:
             for _ in range(2):
                 threading.Thread(target=self._worker, daemon=True).start()
@@ -53,6 +95,9 @@ class MediaInfo:
             return None
         with self._lock:
             info = self._cache.get(key)
+            if info and info.get("error") and time.time() - info.get("ts", 0) > ERROR_RETRY:
+                del self._cache[key]
+                info = None
             if info is None and self.ffprobe and key not in self._pending:
                 if not self._pending:
                     self.batch_total = 0  # neue Runde -> Zähler zurücksetzen
@@ -88,28 +133,53 @@ class MediaInfo:
                     except Exception:  # noqa: BLE001
                         pass
 
+    def clear(self) -> None:
+        """Gelesene Mediainfos und Vorschaubilder verwerfen."""
+        with self._lock:
+            self._cache = {}
+            self._dirty = 1
+        for f in self.thumb_dir.glob("*"):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        self.flush()
+
     def flush(self) -> None:
         with self._lock:
             if not self._dirty:
                 return
-            data = json.dumps(self._cache)
+            # Fehler nicht dauerhaft speichern -> nach Neustart wird erneut versucht
+            data = json.dumps({k: v for k, v in self._cache.items() if not v.get("error")})
             self._dirty = 0
         tmp = self.cache_path.with_suffix(".tmp")
         tmp.write_text(data, encoding="utf-8")
         os.replace(tmp, self.cache_path)
 
     def _probe(self, path: Path) -> dict:
+        def fail(msg: str) -> dict:
+            return {"error": True, "error_msg": msg[:300], "ts": time.time()}
+
         try:
             out = subprocess.run(
                 [self.ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
-                capture_output=True, timeout=60, check=False,
+                capture_output=True, timeout=180, check=False,
             )
+        except subprocess.TimeoutExpired:
+            return fail("ffprobe hat nach 3 min nicht geantwortet (Laufwerk im Ruhezustand/langsam?)")
+        except OSError as exc:
+            return fail(f"ffprobe ließ sich nicht starten: {exc}")
+        err = out.stderr.decode("utf-8", "replace").strip().splitlines()
+        err_msg = err[-1] if err else ""
+        try:
             data = json.loads(out.stdout.decode("utf-8", "replace") or "{}")
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            return {"error": True}
+        except ValueError:
+            data = {}
+        if not data.get("format") and not data.get("streams"):
+            return fail(err_msg or f"ffprobe lieferte nichts (Exit-Code {out.returncode})")
         fmt = data.get("format", {})
         info: dict = {
-            "duration": round(float(fmt.get("duration") or 0)),
+            "duration": extract_duration(data),
             "bitrate": int(fmt.get("bit_rate") or 0),
             "title": (fmt.get("tags") or {}).get("title") or (fmt.get("tags") or {}).get("TITLE"),
             "audio": [], "subs": [],
@@ -127,6 +197,8 @@ class MediaInfo:
                 info["audio"].append({"lang": lang, "codec": st.get("codec_name"), "ch": st.get("channels")})
             elif ctype == "subtitle":
                 info["subs"].append(lang or "?")
+        if not info["duration"]:
+            info["duration_msg"] = err_msg or "Datei enthält keine Laufzeitangabe (evtl. unvollständig/defekt)"
         return info
 
     def thumbnail(self, path: Path, fraction: float, duration: Optional[int]) -> Optional[bytes]:

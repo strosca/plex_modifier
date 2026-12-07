@@ -278,7 +278,8 @@ class Tmdb:
         # Mehrdeutig? (z.B. "101 Dalmatiner" 1961 und 1996) -> nicht automatisch übernehmen
         if not year and len(rescored) > 1 and rescored[1][0] >= best_score - 0.06 and rescored[1][0] >= 0.7:
             best_score = min(best_score, 0.7)
-            out["ambiguous"] = [{"id": r["id"], "title": r["title"], "year": r["year"]}
-                                for _, r in rescored[:4]]
+            out["ambiguous"] = [{"id": r["id"], "title": r["title"], "original_title": r["original_title"],
+                                 "year": r["year"], "runtime": r.get("runtime"), "poster": r.get("poster")}
+                                for s, r in rescored[:4] if s >= best_score - 0.15]
         out["confidence"] = round(max(0.0, min(1.0, best_score)), 3)
         return out

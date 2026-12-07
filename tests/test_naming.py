@@ -45,6 +45,14 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(N.check_file_name("The Matrix (1999) - pt1.mkv", "The Matrix (1999) {tmdb-603}"), [])
         self.assertEqual(N.check_file_name("Matrix.mkv", "The Matrix (1999)"), ["file_mismatch"])
 
+    def test_similarity_sequels_and_subtitles(self):
+        self.assertEqual(N.similarity("Bambi 2", "Bambi II"), 1.0)
+        self.assertEqual(N.similarity("Rocky 3", "Rocky III"), 1.0)
+        self.assertGreaterEqual(N.similarity("Bambi 2", "Bambi 2 - Der Herr der Wälder"), 0.9)
+        self.assertGreaterEqual(N.similarity("Shrek 2", "Shrek 2: Der tollkühne Held kehrt zurück"), 0.9)
+        self.assertLess(N.similarity("Bambi 2", "Bambi"), 0.9)
+        self.assertLess(N.similarity("Matrix", "Matrix Reloaded"), 0.8)
+
     def test_build(self):
         self.assertEqual(N.build_folder_name("Star Wars: Episode IV", 1977, "Director's Cut", "tmdb-11"),
                          "Star Wars - Episode IV (1977) {tmdb-11} {edition-Director's Cut}")

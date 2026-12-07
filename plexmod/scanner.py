@@ -85,6 +85,7 @@ class Scanner:
                        "last_scan": None, "duration": None, "error": None, "message": ""}
         self._scan_thread: Optional[threading.Thread] = None
         self._enrich_thread: Optional[threading.Thread] = None
+        self._enrich_cancel = threading.Event()
         self._rescan_requested = False
         self.media.on_update = self._on_media_update
 
@@ -99,6 +100,21 @@ class Scanner:
         self._scan_thread = threading.Thread(target=self._scan_safe, daemon=True)
         self._scan_thread.start()
         return True
+
+    def reset_all(self) -> None:
+        """Alles auf null: laufenden Abgleich abbrechen, Caches leeren, Scan wie beim ersten Start."""
+        self._enrich_cancel.set()
+        t = self._enrich_thread
+        if t and t.is_alive():
+            t.join(timeout=30)
+        self._enrich_cancel.clear()
+        self.tmdb.clear()
+        self.media.clear()
+        with self.lock:
+            self.items, self.by_id, self.duplicates = [], {}, []
+            self.status.update(error=None, enriching=False, enrich_done=0, enrich_total=0, message="")
+            self.version += 1
+        self.start_scan()
 
     def scan_now(self) -> None:
         """Synchroner Scan (z.B. direkt nach Umbenennungen)."""
@@ -129,10 +145,12 @@ class Scanner:
         with self.lock:
             changed = False
             for it in self.items:
-                before = (it.get("embedded_title"), it.get("duration"))
+                before = (it.get("embedded_title"), it.get("duration"), it.get("media_state"))
                 self._attach_media(it)
-                if (it.get("embedded_title"), it.get("duration")) != before:
+                if (it.get("embedded_title"), it.get("duration"), it.get("media_state")) != before:
                     it.pop("match_failed", None)
+                    if self._match_stale(it):
+                        it.pop("match", None)  # Laufzeit kam erst jetzt -> neu abgleichen
                     self._evaluate(it)
                     changed = True
             if changed:
@@ -175,6 +193,8 @@ class Scanner:
             if prev and prev.get("match") and prev.get("match_key") == it.get("match_key"):
                 it["match"] = prev["match"]
             self._attach_media(it)
+            if self._match_stale(it):
+                it.pop("match", None)
             self._evaluate(it)
         dups = self._find_duplicates(items)
         items.sort(key=lambda i: (N.normalize_for_compare(i["parsed"]["title"]), i["parsed"]["year"] or 0))
@@ -401,17 +421,37 @@ class Scanner:
         return out
 
     # ------------------------------------------------------------------ Bewertung
+    @staticmethod
+    def _match_stale(it: dict) -> bool:
+        """Treffer ohne Laufzeit ermittelt, die jetzt bekannt ist, und er war unsicher/mehrdeutig."""
+        m = it.get("match")
+        return bool(m and it.get("duration") and not m.get("with_duration")
+                    and (m.get("ambiguous") or m.get("confidence", 0) < 0.8))
+
     def _attach_media(self, it: dict) -> None:
+        """Mediainfos übernehmen; media_state sagt, warum ggf. keine Laufzeit da ist."""
         if not self.media.available:
+            it["media_state"] = "none"
             return
         d = Path(it["dir_abs"])
         for f in it["files"]:
             info = self.media.get(d / f["name"])
             if info is not None:
                 f["media"] = info
+            else:
+                f.pop("media", None)
         prim = next((f for f in it["files"] if f["name"] == it["primary"]), None)
-        if prim and prim.get("media") and not prim["media"].get("error"):
-            m = prim["media"]
+        pm = prim.get("media") if prim else None
+        if pm is None:
+            it["media_state"], it["media_msg"] = "pending", None
+        elif pm.get("error"):
+            it["media_state"], it["media_msg"] = "error", pm.get("error_msg")
+        elif not pm.get("duration"):
+            it["media_state"], it["media_msg"] = "noduration", pm.get("duration_msg")
+        else:
+            it["media_state"], it["media_msg"] = "ok", None
+        if pm and not pm.get("error"):
+            m = pm
             it["resolution"] = _height_label(m.get("height"))
             it["duration"] = m.get("duration")
             it["vcodec"] = m.get("vcodec")
@@ -511,7 +551,9 @@ class Scanner:
         m = it.get("match")
         lang_mode = self.config["title_language"]
         sugg = None
-        if m and m.get("confidence", 0) >= 0.8 and m.get("year"):
+        # ab 60 % vorschlagen (unter 80 % nur zum Prüfen, nicht im Auto-Fix vorausgewählt);
+        # mehrdeutige Treffer (gleichnamige Filme) muss der Nutzer selbst wählen
+        if m and m.get("confidence", 0) >= 0.6 and m.get("year") and not m.get("ambiguous"):
             title = m["original_title"] if lang_mode == "original" else m["title"]
             if lang_mode == "parsed" and p["title"] and not N.is_unclear_title(p["title"]):
                 title = p["title"]
@@ -606,15 +648,33 @@ class Scanner:
         self._enrich_thread.start()
 
     def _enrich(self) -> None:
+        try:
+            # Durchläufe wiederholen, bis nichts mehr offen ist (z.B. weil während des Abgleichs
+            # ein neuer Scan lief oder Laufzeiten nachkamen und Treffer verworfen wurden)
+            for _ in range(5):
+                with self.lock:
+                    todo = [it for it in self.items if not it.get("match") and not it.get("match_failed")]
+                if not todo or self._enrich_cancel.is_set():
+                    break
+                if not self._enrich_pass(todo):
+                    break
+        finally:
+            with self.lock:
+                self.duplicates = self._find_duplicates(self.items)
+                self.status.update(enriching=False, message="")
+                self.version += 1
+            self.tmdb.flush()
+
+    def _enrich_pass(self, todo: list) -> bool:
+        """Ein Abgleich-Durchlauf. False = abgebrochen (Fehler oder Reset)."""
         with self.lock:
-            todo = [it for it in self.items if not it.get("match") and not it.get("match_failed")]
             self.status.update(enriching=True, enrich_done=0, enrich_total=len(todo),
                                message=f"TMDB-Abgleich: 0/{len(todo)}")
         done = 0
         stop = threading.Event()
 
         def lookup(it):
-            if stop.is_set():
+            if stop.is_set() or self._enrich_cancel.is_set():
                 return it, None, None
             p = it["parsed"]
             if N.is_unclear_title(p["title"]) and not p.get("tmdb"):
@@ -629,35 +689,34 @@ class Scanner:
                 stop.set()
                 return it, None, exc
 
-        try:
-            # mehrere Filme gleichzeitig – die Drosselung im TMDB-Client hält das Limit ein
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                for it, m, err in pool.map(lookup, todo):
-                    if isinstance(err, TmdbError):
-                        with self.lock:
-                            self.status["error"] = str(err)
-                        continue
+        # mehrere Filme gleichzeitig – die Drosselung im TMDB-Client hält das Limit ein
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for it, m, err in pool.map(lookup, todo):
+                if isinstance(err, TmdbError):
                     with self.lock:
-                        if err != "skip" and not stop.is_set():
-                            if m and m.get("confidence", 0) >= 0.55:
-                                it["match"] = m
-                            else:
-                                it["match_failed"] = True
-                            self._evaluate(it)
-                        done += 1
-                        self.status["message"] = f"TMDB-Abgleich: {done}/{len(todo)}"
-                        self.status["enrich_done"] = done
-                        if done % 25 == 0:
-                            self.duplicates = self._find_duplicates(self.items)
-                            self.version += 1
+                        self.status["error"] = str(err)
+                    continue
+                if self._enrich_cancel.is_set():
+                    continue
+                with self.lock:
+                    if err == "skip":
+                        it["match_failed"] = True  # unklarer Titel -> nur manuell
+                    elif not stop.is_set():
+                        if m and m.get("confidence", 0) >= 0.55:
+                            m["with_duration"] = bool(it.get("duration"))
+                            it["match"] = m
+                        else:
+                            it["match_failed"] = True
+                        self._evaluate(it)
+                    done += 1
+                    self.status["message"] = f"TMDB-Abgleich: {done}/{len(todo)}"
+                    self.status["enrich_done"] = done
                     if done % 25 == 0:
-                        self.tmdb.flush()
-        finally:
-            with self.lock:
-                self.duplicates = self._find_duplicates(self.items)
-                self.status.update(enriching=False, message="")
-                self.version += 1
-            self.tmdb.flush()
+                        self.duplicates = self._find_duplicates(self.items)
+                        self.version += 1
+                if done % 25 == 0:
+                    self.tmdb.flush()
+        return not stop.is_set() and not self._enrich_cancel.is_set()
 
     def set_match(self, it: dict, match: Optional[dict]) -> None:
         with self.lock:
@@ -701,10 +760,12 @@ class Scanner:
             "resolution": it.get("resolution"),
             "hdr": it.get("hdr"),
             "duration": it.get("duration"),
+            "media_state": it.get("media_state"),
+            "media_msg": it.get("media_msg"),
             "status": it["status"],
             "needs_fix": it["needs_fix"],
             "issues": [i["code"] for i in it["issues"]],
-            "poster": m.get("poster"),
+            "poster": None if m.get("ambiguous") else m.get("poster"),
             "local_poster": any(FOLDER_ART.match(n) and n.lower().startswith(("poster", "folder", "cover"))
                                 for n in it["folder_files"]),
             "tmdb_id": m.get("id"),

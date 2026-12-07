@@ -485,13 +485,31 @@ def normalize_for_compare(title: str) -> str:
     t = t.lower().replace("&", " and ").replace("ß", "ss")
     t = re.sub(r"^(the|der|die|das|a|an|le|la|les|el)\s+", "", t)
     t = re.sub(r"[^a-z0-9]+", " ", t)
+    # Fortsetzungen vereinheitlichen: "Bambi II" = "Bambi 2", "Teil 2"/"Part 2" = "2"
+    t = re.sub(r"\b(teil|part|chapter|kapitel|episode)\s+(?=\d)", "", t)
+    t = re.sub(r"\b(ii|iii|iv|v|vi|vii|viii|ix|x)\b", lambda m: str(ROMAN[m.group(1)]), t)
     return re.sub(r"\s+", " ", t).strip()
 
 
+ROMAN = {"ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10}
+SUBTITLE_SPLIT_RE = re.compile(r"\s+[-–—:|]\s+|:\s+")
+
+
 def similarity(a: str, b: str) -> float:
+    """Titelähnlichkeit 0..1 – berücksichtigt Untertitel ("Bambi 2 – Der Herr der Wälder")."""
     na, nb = normalize_for_compare(a), normalize_for_compare(b)
     if not na or not nb:
         return 0.0
     if na == nb:
         return 1.0
-    return SequenceMatcher(None, na, nb).ratio()
+    best = SequenceMatcher(None, na, nb).ratio()
+    # Haupttitel ohne Untertitel vergleichen (in beide Richtungen)
+    for x, y in ((a, b), (b, a)):
+        main = SUBTITLE_SPLIT_RE.split(y, 1)[0]
+        if main != y:
+            nm, nx = normalize_for_compare(main), normalize_for_compare(x)
+            if nm and nm == nx:
+                best = max(best, 0.90)  # Haupttitel identisch, nur Untertitel fehlt
+            elif nm:
+                best = max(best, SequenceMatcher(None, nx, nm).ratio() - 0.07)
+    return best

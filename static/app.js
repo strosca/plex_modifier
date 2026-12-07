@@ -319,6 +319,7 @@ function renderProblems(main) {
     row.querySelector(".p-edit").onclick = () => openIdentify(id);
     const q = row.querySelector(".p-quick");
     if (q) q.onclick = () => quickApply(id, q);
+    row.querySelectorAll(".p-pick").forEach((b) => b.onclick = () => pickMatch(id, b));
   });
 }
 
@@ -347,13 +348,53 @@ function problemRow(it) {
       <div class="rename"><span class="from">${esc(cur)}</span>
         ${s && s.conflict ? `<span class="note warn">„${esc(s.folder)}“ existiert bereits – vermutlich ein Duplikat. <a href="#duplicates">Duplikate prüfen</a></span>`
           : s ? `<span class="to">${esc(s.folder)}/</span><span class="tags" style="margin-top:4px">${whyTags(s)}</span>`
-          : it.ambiguous ? `<span class="note warn">Mehrere Filme passen: ${it.ambiguous.map((a) => `${esc(a.title)} (${a.year || "?"})`).join(", ")} – bitte auswählen.</span>`
+          : it.ambiguous ? ambiguousPicker(it)
           : `<span class="note">Kein sicherer Vorschlag – bitte identifizieren.</span>`}</div>
     </div>
     <div class="acts">
       ${s && !s.conflict && it.needs_fix ? `<button class="btn small p-quick" title="${s.source === "tmdb" ? `TMDB-Treffer (${Math.round(s.confidence * 100)} %)` : "Aus dem Dateinamen abgeleitet"}">${I.check} Übernehmen</button>` : ""}
       <button class="btn small ${s ? "ghost" : "primary"} p-edit">${I.edit} ${s ? "Anpassen" : "Identifizieren"}</button>
     </div></div>`;
+}
+
+/* Warum fehlt die Laufzeit? (null = sie ist bekannt) */
+function durationProblem(it) {
+  if (it.duration) return null;
+  switch (it.media_state) {
+    case "none": return "ffmpeg/ffprobe ist nicht installiert – Laufzeit kann nicht gelesen werden";
+    case "pending": return "Laufzeit wird noch gelesen …";
+    case "error": return "Laufzeit konnte nicht gelesen werden" + (it.media_msg ? ` (ffprobe: ${it.media_msg})` : "");
+    case "noduration": return "Datei enthält keine Laufzeit" + (it.media_msg ? ` (${it.media_msg})` : "");
+    default: return "Laufzeit unbekannt";
+  }
+}
+
+/* Gleichnamige Filme (z.B. 101 Dalmatiner 1961/1996): direkt in der Zeile wählen */
+function ambiguousPicker(it) {
+  const fileMin = it.duration ? Math.round(it.duration / 60) : null;
+  const btns = it.ambiguous.map((a, i) => {
+    let cls = "", rt = "";
+    if (a.runtime) {
+      rt = ` · ${a.runtime} min`;
+      if (fileMin) { const d = Math.abs(fileMin - a.runtime); cls = d <= 5 ? "ok" : d <= 12 ? "" : "dim"; }
+    }
+    return `<button class="btn small p-pick ${cls === "ok" ? "primary" : ""}" data-i="${i}" title="${esc(a.original_title || "")}"
+      style="${cls === "dim" ? "opacity:.6" : ""}">${esc(a.title)} (${a.year || "?"})${rt}</button>`;
+  }).join("");
+  return `<span class="note warn">Gleichnamige Filme – welcher ist es?${fileMin ? ` Deine Datei: ${fileMin} min.` : ` <span style="opacity:.85">⚠ ${esc(durationProblem(it))}</span>`}</span>
+    <span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;font-family:Inter,system-ui,sans-serif">${btns}</span>`;
+}
+
+async function pickMatch(id, btn) {
+  const it = S.byId[id];
+  const a = it.ambiguous[+btn.dataset.i];
+  btn.disabled = true;
+  try {
+    const r = await api("/api/apply", { id, title: a.title, year: a.year, tmdb_id: a.id, trash_junk: false });
+    if (r.errors && r.errors.length) toast(r.errors.join(" · "), "err");
+    else toast(`Umbenannt in „${a.title} (${a.year})“`, "ok", r.batch ? { label: "Rückgängig", fn: () => undo(r.batch) } : null);
+    await loadState();
+  } catch (e) { toast(e.message, "err"); btn.disabled = false; }
 }
 
 async function quickApply(id, btn) {
@@ -489,7 +530,9 @@ async function openDetail(id) {
   d.extras_dirs.forEach((n) => files.push(`<div>${icon("📁")}<span class="dim">${esc(n)}/ (Extras)</span></div>`));
   d.junk.forEach((n) => files.push(`<div>${icon("🗑")}<span style="color:var(--err)">${esc(n)}</span></div>`));
 
-  const tech = d.file_list.filter((f) => f.media && !f.media.error).map((f) => {
+  const dprob = durationProblem(d);
+  const tech = (dprob ? `<div class="alert ${d.media_state === "pending" ? "info" : "warn"}" style="margin-bottom:8px">${esc(dprob)}</div>` : "")
+    + d.file_list.filter((f) => f.media && !f.media.error).map((f) => {
     const md = f.media;
     const audio = (md.audio || []).map((a) => `${a.lang || "?"} ${a.codec || ""}${a.ch ? " " + a.ch + "ch" : ""}`).join(", ");
     return `<dl class="kv">${d.file_list.length > 1 ? `<dt>Datei</dt><dd class="mono">${esc(f.name)}</dd>` : ""}
@@ -596,7 +639,7 @@ async function openIdentify(id) {
           ${d.parsed.truncated ? "<br>Der Titel ist evtl. abgeschnitten – die Suche berücksichtigt Präfix-Treffer und die Laufzeit." : ""}
           ${d.mt_info && d.mt_info.Beschreibung ? `<div class="dim" style="margin-top:6px;font-size:12px">${esc(d.mt_info.Beschreibung.slice(0, 300))}…</div>` : ""}</div>` : ""}
         <div class="hints" style="margin-top:8px">
-          ${d.duration ? `<span class="tag">⏱ ${fmtDur(d.duration)}</span>` : ""}
+          ${d.duration ? `<span class="tag">⏱ ${fmtDur(d.duration)}</span>` : `<span class="tag warn" title="${esc(durationProblem(d))}">⏱ ?</span>`}
           ${d.resolution ? `<span class="tag">${esc(d.resolution)}</span>` : ""}
           <span class="tag">${fmtSize(d.size)}</span>
           ${d.file_list.length > 1 ? `<span class="tag">${d.file_list.length} Dateien</span>` : ""}
@@ -881,6 +924,7 @@ async function openSettings() {
     </div>
     <div class="m-foot"><div class="spacer"></div><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="s-save">Speichern</button></div>`, true);
   $("#s-full").onclick = async () => {
+    if (!confirm("Alles auf null setzen?\n\nTMDB-Treffer, Laufzeiten und Vorschaubilder werden verworfen und komplett neu ermittelt – wie beim allerersten Start. Deine Dateien bleiben unverändert.")) return;
     try {
       await api("/api/scan", { full: true });
       closeModal();
