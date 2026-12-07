@@ -98,14 +98,21 @@ class Fixer:
         tdir = lib / folder
         ops: list[dict] = []
         warnings: list[str] = []
+        merge = False  # Zielordner existiert schon ohne Film -> Dateien hineinverschieben
 
         if it["owns_folder"]:
             if cur_dir != tdir:
                 if tdir.exists() and not _same_file(tdir, cur_dir):
-                    raise PlanError(f"Zielordner „{folder}“ existiert bereits – evtl. ein Duplikat? "
-                                    "Bitte zuerst im Duplikat-Bereich prüfen.")
-                ops.append({"op": "move", "src": str(cur_dir), "dst": str(tdir), "kind": "dir"})
-            base = tdir
+                    vids = [p for p in tdir.iterdir() if p.is_file() and p.suffix.lower() in N.VIDEO_EXT]
+                    if vids:
+                        raise PlanError(f"Zielordner „{folder}“ enthält bereits einen Film ({vids[0].name}) – "
+                                        "vermutlich ein Duplikat, siehe Bereich „Duplikate“.")
+                    merge = True
+                    warnings.append(f"Ordner „{folder}“ existiert schon (ohne Film) – die Dateien werden "
+                                    "hineinverschoben, vorhandene Dateien bleiben unangetastet.")
+                else:
+                    ops.append({"op": "move", "src": str(cur_dir), "dst": str(tdir), "kind": "dir"})
+            base = cur_dir if merge else tdir
             if it["depth"] > 1:
                 ops_parent = cur_dir.parent
                 ops.append({"op": "rmdir_if_empty", "path": str(ops_parent)})
@@ -123,7 +130,7 @@ class Fixer:
             return tdir / name
 
         def src_of(name: str) -> Path:
-            return (tdir if it["owns_folder"] else base) / name
+            return (tdir if it["owns_folder"] and not merge else base) / name
 
         files = it["files"]
         parts = [f["part"] for f in files]
@@ -186,9 +193,18 @@ class Fixer:
 
         if it["owns_folder"] and target.get("trash_junk") and it["junk"]:
             for name in it["junk"]:
-                ops.append({"op": "trash", "src": str(tdir / name)})
+                ops.append({"op": "trash", "src": str((cur_dir if merge else tdir) / name)})
 
-        if not it["owns_folder"] and not it["in_root"]:
+        if merge:
+            # restliche Ordnerinhalte (Poster, Extras) mitnehmen, sofern im Ziel noch nicht vorhanden
+            for name in list(it.get("folder_files") or []) + list(it.get("extras_dirs") or []):
+                if (tdir / name).exists():
+                    warnings.append(f"„{name}“ gibt es im Zielordner schon – bleibt im alten Ordner.")
+                else:
+                    ops.append({"op": "move", "src": str(cur_dir / name), "dst": str(tdir / name),
+                                "kind": "dir" if (cur_dir / name).is_dir() else "file"})
+
+        if (not it["owns_folder"] or merge) and not it["in_root"]:
             ops.append({"op": "rmdir_if_empty", "path": str(cur_dir)})
 
         # Reihenfolge: Ordner-Move zuerst, dann Dateien, rmdir zuletzt

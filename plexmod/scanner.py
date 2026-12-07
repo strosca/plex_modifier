@@ -613,6 +613,17 @@ class Scanner:
             else:
                 continue
             groups.setdefault(key, []).append(it)
+        # Vorschlag zeigt auf einen Ordner, in dem schon ein anderer Film liegt
+        # (z.B. "Honig im Kopf" ohne Jahr -> "Honig im Kopf (2014)" gibt es schon)
+        owner = {os.path.normcase(it["dir_abs"]): it for it in items if it["owns_folder"]}
+        for it in items:
+            s = it.get("suggestion") or {}
+            if not s.get("folder"):
+                continue
+            target = os.path.normcase(str(Path(it["library"]) / s["folder"]))
+            other = owner.get(target)
+            if other is not None and other is not it:
+                groups.setdefault(f"dir:{target}", [other]).append(it)
         # identische Dateigrößen (> 200 MB) – sehr wahrscheinlich gleiche Datei
         by_size: dict[int, list] = {}
         for it in items:
@@ -622,7 +633,7 @@ class Scanner:
         out = []
         seen_sets = []
         for key, its in groups.items():
-            if len(its) > 1:
+            if len(its) > 1 and not any({i["id"] for i in its} <= s for s in seen_sets):
                 out.append({"key": key, "kind": "title", "items": [i["id"] for i in its]})
                 seen_sets.append({i["id"] for i in its})
         for size, its in by_size.items():
