@@ -55,7 +55,7 @@ label { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 
 /* ---------- Topbar ---------- */
 .topbar {
   position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 24px;
-  padding: 12px 28px; background: rgba(12, 13, 17, .82); backdrop-filter: blur(14px) saturate(140%);
+  padding: 12px 28px; background: var(--bg); /* deckend: iOS legt sonst seinen Unschärfe-Effekt unter die Statusleiste */
   border-bottom: 1px solid var(--line);
 }
 .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
