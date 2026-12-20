@@ -460,25 +460,31 @@ async function quickApply(id, btn) {
 }
 
 /* ---------------- Duplikate */
+const fmtMbit = (b) => (b / 1e6).toFixed(1).replace(".", ",") + " Mbit/s";
+const qualityWarnings = (q) => ((q && q.warnings) || []).map((w) => `<div class="alert warn">${esc(w)}</div>`).join("");
+
 function renderDuplicates(main) {
   if (!S.dups.length) {
     main.innerHTML = `<div class="empty-state"><div class="big">🎯</div><h3>Keine Duplikate</h3><p>Jeder Film ist nur einmal vorhanden.${S.caps.tmdb ? "" : "<br>Tipp: Mit TMDB-Key werden auch unterschiedlich benannte Duplikate erkannt."}</p></div>`;
     return;
   }
-  main.innerHTML = `<p class="muted" style="margin:16px 0">Gleicher Film (gleicher TMDB-Treffer bzw. Titel + Jahr + Edition) oder identische Dateigröße. Die vermutlich beste Version ist grün markiert.</p>` +
+  main.innerHTML = `<p class="muted" style="margin:16px 0">Gleicher Film (gleicher TMDB-Treffer bzw. Titel + Jahr + Edition) oder identische Dateigröße. Die vermutlich beste Version ist grün markiert – bewertet nach Auflösung, Videobitrate und Codec, bei Gleichstand nach HDR und Ton.</p>` +
     S.dups.map((g) => {
       const its = g.items.map((id) => S.byId[id]).filter(Boolean);
       if (!its.length) return "";
-      const best = [...its].sort((a, b) => (RES_RANK[b.resolution] || 0) - (RES_RANK[a.resolution] || 0) || b.size - a.size)[0];
+      const q = g.quality || {};
+      const best = S.byId[q.best];
       return `<div class="dgroup"><h3>${esc(its[0].title)} ${its[0].year ? `<span class="dim">(${its[0].year})</span>` : ""}
         <span class="tag ${g.kind === "size" ? "warn" : ""}">${g.kind === "size" ? "identische Dateigröße" : `${its.length} Kopien`}</span></h3>
+        ${q.reason ? `<p class="muted dreason">${esc(q.reason)}</p>` : ""}${qualityWarnings(q)}
         <div class="dcols">${its.map((it) => `<div class="dcol ${it === best ? "best" : ""}" data-id="${it.id}">
           ${posterHTML(it, "mini-poster")}
           <div style="min-width:0">
-            <div style="font-weight:650">${esc(it.title)} ${it === best ? '<span class="tag ok">beste</span>' : ""}</div>
+            <div style="font-weight:650">${esc(it.title)} ${it === best ? `<span class="tag ok">${q.provisional ? "vorläufig beste" : "beste"}</span>` : ""}</div>
             <dl class="kv"><dt>Pfad</dt><dd class="mono">${esc(it.dir || "(Bibliothekswurzel)")}/${esc(it.primary)}</dd>
               <dt>Größe</dt><dd>${fmtSize(it.size)}</dd>
               <dt>Auflösung</dt><dd>${esc(it.resolution || "?")}${it.hdr ? " · HDR" : ""}</dd>
+              ${(q.ratings || {})[it.id] ? `<dt>Videobitrate</dt><dd>ca. ${fmtMbit(q.ratings[it.id].video_bitrate)}${it.vcodec ? ` · ${esc(it.vcodec)}` : ""}</dd>` : ""}
               ${it.duration ? `<dt>Laufzeit</dt><dd>${fmtDur(it.duration)}</dd>` : ""}
               ${it.edition ? `<dt>Edition</dt><dd>${esc(it.edition)}</dd>` : ""}
               <dt>Dateien</dt><dd>${it.files}</dd></dl>
@@ -628,7 +634,7 @@ async function openDetail(id) {
       </div>
       <div class="d-sec"><h4>Dateien</h4><div class="filelist">${files.join("")}</div><div class="dim mono" style="margin-top:6px;font-size:11px;overflow-wrap:anywhere">${esc(d.dir_abs)}</div></div>
       ${tech ? `<div class="d-sec"><h4>Technik</h4>${tech}</div>` : ""}
-      ${d.duplicates.length ? `<div class="d-sec"><h4>Weitere Kopien</h4>${d.duplicates.map((x) => `<div class="issue" style="cursor:pointer" data-dup="${x.id}"><span class="sdot warn"></span><div><b>${esc(x.title)}</b> <span class="dim">· ${fmtSize(x.size)} · ${esc(x.resolution || "")}</span><div class="mono dim">${esc(x.dir || x.primary)}</div></div></div>`).join("")}</div>` : ""}
+      ${d.duplicates.length ? `<div class="d-sec"><h4>Weitere Kopien</h4>${d.quality && d.quality.reason ? `<div class="alert info"><b>${d.quality.best === d.id ? "Diese Kopie ist die beste." : "Eine andere Kopie ist besser."}</b> ${esc(d.quality.reason)}</div>` : ""}${qualityWarnings(d.quality)}${d.duplicates.map((x) => `<div class="issue" style="cursor:pointer" data-dup="${x.id}"><span class="sdot ${d.quality && d.quality.best === x.id ? "ok" : "warn"}"></span><div><b>${esc(x.title)}</b>${d.quality && d.quality.best === x.id ? ' <span class="tag ok">beste</span>' : ""} <span class="dim">· ${fmtSize(x.size)} · ${esc(x.resolution || "")}</span><div class="mono dim">${esc(x.dir || x.primary)}</div></div></div>`).join("")}</div>` : ""}
     </div>`;
   $("#d-close").onclick = closeDrawer;
   $("#d-ident").onclick = () => openIdentify(id);

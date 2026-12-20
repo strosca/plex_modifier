@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import naming as N
+from . import quality as Q
 
 
 class PlanError(Exception):
@@ -220,9 +221,9 @@ class Fixer:
     @staticmethod
     def _version_label(f: dict, idx: int) -> str:
         m = f.get("media") or {}
-        h = m.get("height")
-        if h:
-            return "2160p" if h >= 1600 else "1080p" if h >= 900 else "720p" if h >= 650 else "SD"
+        label = Q.resolution_label(m.get("width"), m.get("height"))
+        if label:
+            return label
         p = N.parse_name(f["name"])
         return p.get("resolution") or f"Version {idx + 1}"
 

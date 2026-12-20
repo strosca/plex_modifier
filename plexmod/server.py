@@ -78,6 +78,7 @@ class App:
             "duplicates": [dict(self.scanner.summary(self.scanner.by_id[i]), dir_abs=self.scanner.by_id[i]["dir_abs"])
                            for g in self.scanner.duplicates if it["id"] in g["items"]
                            for i in g["items"] if i != it["id"] and i in self.scanner.by_id],
+            "quality": next((g.get("quality") for g in self.scanner.duplicates if it["id"] in g["items"]), None),
         })
         return out
 

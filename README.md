@@ -16,7 +16,11 @@ Ein Web-Tool für den eigenen Server. Es durchsucht deine Plex-Filmbibliothek (S
   - Ordnername nicht im Format `Titel (Jahr)`, Release-Tags im Namen (`1080p.x264-GROUP`), Jahr fehlt, Titel unklar (`VTS_01_1`, Hash-Namen)
   - Dateiname passt nicht zum Ordner, Untertitel falsch benannt oder in einem `Subs/`-Ordner
   - Junk-Dateien (Samples, `.txt`, `.url`), leere Ordner, verschachtelte Ordner
-- **Duplikate**: gleicher TMDB-Treffer bzw. gleicher Titel, gleiches Jahr und gleiche Edition, oder identische Dateigröße. Die vermutlich beste Version wird markiert.
+- **Duplikate**: gleicher TMDB-Treffer bzw. gleicher Titel, gleiches Jahr und gleiche Edition, oder identische Dateigröße. Die vermutlich beste Version wird markiert und begründet:
+  - Gewertet werden Auflösung, Videobitrate (ohne geschätzten Ton) und Codec; bei fast gleicher Wertung entscheiden HDR, Tonkanäle und Bitrate. 720p mit 10 Mbit/s schlägt so 1080p mit 2,7 Mbit/s.
+  - Breitbildfilme ohne schwarze Balken (1920×784) zählen als 1080p.
+  - Hinweise bei unbekannter Tonsprache, fehlendem deutschen Ton oder abweichender Laufzeit. Gelöscht wird nichts automatisch.
+  - Die Richtwerte stehen oben in `plexmod/quality.py`.
 - **Auto-Fix**: Ordner anlegen, Dateien verschieben und umbenennen, mehrteilige Filme als `- pt1`/`- pt2`, Untertitel samt Sprachkürzel mitnehmen, Junk-Dateien optional in den Papierkorb. Vor dem Ausführen siehst du eine Vorschau.
 - **Identifizieren bei unklaren Titeln**:
   - TMDB-Suche mit Postern, Inhaltsangabe, deutschem Titel und Originaltitel
@@ -96,6 +100,7 @@ python3 -m unittest discover -s tests -t .
 ```
 plexmod/naming.py     Namen parsen (Titel/Jahr/Edition/Teile), Plex-Namen bauen und prüfen
 plexmod/scanner.py    Bibliothek durchsuchen, Probleme und Duplikate erkennen, Vorschläge
+plexmod/quality.py    Auflösung einstufen, Kopien nach Bildqualität vergleichen
 plexmod/fixer.py      Umbenennungsplan, sichere Ausführung, Journal/Undo, Papierkorb
 plexmod/tmdb.py       TMDB-Client mit Cache
 plexmod/mediainfo.py  ffprobe/ffmpeg (Mediainfos, Standbilder) mit Cache
