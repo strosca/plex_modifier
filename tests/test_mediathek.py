@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from plexmod import naming as N
+from kodimod import naming as N
 
 MV = "Aktuelles und Gesellschaft - Perspektivwechsel-No Other Land (Originalversion mit Untertitel)-09"
 
@@ -65,9 +65,9 @@ class ScanFixTests(unittest.TestCase):
         (d / "Filme im Ersten-Die unerträgliche Leichtigkeit des Se.txt").write_text(
             "Sender:      ARD\nThema:       Filme im Ersten\nTitel:       Die unerträgliche Leichtigkeit des Seins "
             "(mit Audiodeskription)\n", encoding="utf-8")
-        os.environ["PLEXMOD_DATA"] = str(self.tmp / "data")
-        os.environ["PLEXMOD_ROOT"] = str(self.tmp / "Plex")
-        from plexmod.server import App
+        os.environ["KODIMOD_DATA"] = str(self.tmp / "data")
+        os.environ["KODIMOD_ROOT"] = str(self.tmp / "Plex")
+        from kodimod.server import App
         self.app = App()
         self.app.media.ffprobe = None
         self.app.scanner.scan_now()
@@ -76,7 +76,7 @@ class ScanFixTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_scan_and_rename(self):
-        from plexmod.server import api_apply
+        from kodimod.server import api_apply
         its = {i["primary"]: i for i in self.app.scanner.items}
         nol = its[MV + ".mp4"]
         self.assertEqual(nol["parsed"]["title"], "No Other Land")
@@ -97,7 +97,7 @@ class ScanFixTests(unittest.TestCase):
 
 class TruncatedTmdbTest(unittest.TestCase):
     def test_prefix_and_runtime(self):
-        from plexmod.tmdb import Tmdb
+        from kodimod.tmdb import Tmdb
 
         class Cfg(dict):
             def __getitem__(self, k):
@@ -122,7 +122,7 @@ class TruncatedTmdbTest(unittest.TestCase):
         self.assertGreaterEqual(m["confidence"], 0.8)
 
     def test_ambiguous_title(self):
-        from plexmod.tmdb import Tmdb
+        from kodimod.tmdb import Tmdb
 
         class Cfg(dict):
             def __getitem__(self, k):

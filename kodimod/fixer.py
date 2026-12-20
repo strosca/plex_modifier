@@ -4,6 +4,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -11,6 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from . import layout as L
 from . import naming as N
 
 
@@ -41,6 +43,19 @@ def _same_file(a: Path, b: Path) -> bool:
         return os.path.samefile(a, b)
     except OSError:
         return False
+
+
+def id_tag_for(mode: str, tmdb_id, imdb_id) -> Optional[str]:
+    """Kennung im Namen, wie Kodi sie ab Version 21 versteht."""
+    if mode == "tmdb" and str(tmdb_id or "").isdigit():
+        return f"{{tmdb={int(tmdb_id)}}}"
+    if mode == "imdb" and re.fullmatch(r"tt\d{5,10}", str(imdb_id or "")):
+        return f"{{imdb={imdb_id}}}"
+    return None
+
+
+def _videos(d: Path) -> list[str]:
+    return sorted(p.name for p in d.iterdir() if p.is_file() and p.suffix.lower() in N.VIDEO_EXT)
 
 
 class Fixer:
@@ -83,34 +98,48 @@ class Fixer:
         except ValueError as exc:
             raise PlanError("Jahr ungültig") from exc
         if not year or year < 1880 or year > N.max_year():
-            raise PlanError("Bitte ein gültiges Erscheinungsjahr angeben – Plex braucht es zur Zuordnung.")
+            raise PlanError("Bitte ein gültiges Erscheinungsjahr angeben – Kodi braucht es zur Zuordnung.")
         edition = (req.get("edition") or "").strip() or None
-        id_tag = None
         tag_mode = req.get("id_tag", self.config["folder_id_tag"])
-        if tag_mode == "tmdb" and req.get("tmdb_id"):
-            id_tag = f"tmdb-{int(req['tmdb_id'])}"
-        elif tag_mode == "imdb" and req.get("imdb_id"):
-            id_tag = f"imdb-{req['imdb_id']}"
-        return {"title": title, "year": year, "edition": edition, "id_tag": id_tag,
-                "folder": N.build_folder_name(title, year, edition, id_tag),
+        id_tag = id_tag_for(tag_mode, req.get("tmdb_id"), req.get("imdb_id"))
+        lay = L.from_config(self.config)
+        folder, stem = lay.render(titel=title, jahr=year, original=req.get("original_title"), edition=edition,
+                                  id=id_tag, aufloesung=it.get("resolution"))
+        if not stem or (lay.own_folder and not folder):
+            raise PlanError("Daraus lässt sich kein Name bilden")
+        film = {"title": title, "year": year, "edition": edition,
+                "tmdb_id": int(req["tmdb_id"]) if str(req.get("tmdb_id") or "").isdigit() else None}
+        return {"folder": folder, "stem": stem, "own_folder": lay.own_folder, "film": film,
+                "name": f"{folder}/{stem}" if folder else stem,
                 "trash_junk": bool(req.get("trash_junk", True))}
 
     def plan(self, it: dict, target: dict) -> dict:
         """Erzeugt die Liste der Operationen, ohne etwas zu ändern."""
         lib = Path(it["library"])
         cur_dir = Path(it["dir_abs"])
-        folder = target["folder"]
-        tdir = lib / folder
+        folder, film_stem, own = target["folder"], target["stem"], target["own_folder"]
+        tdir = lib / folder if folder else lib
+        move_dir = own and it["owns_folder"]   # ganzen Filmordner umbenennen statt einzelner Dateien
+        if move_dir and cur_dir in tdir.parents:
+            raise PlanError(f"Der neue Ordner „{folder}“ läge im jetzigen Ordner des Films.")
         ops: list[dict] = []
         warnings: list[str] = []
         merge = False  # Zielordner existiert schon ohne Film -> Dateien hineinverschieben
 
-        if it["owns_folder"]:
+        # fehlende Ordner anlegen; beim Umbenennen des Filmordners nur die darüber
+        need = tdir.parent if move_dir else tdir
+        missing = []
+        while need != lib and not need.exists():
+            missing.append(need)
+            need = need.parent
+        ops.extend({"op": "mkdir", "path": str(p)} for p in reversed(missing))
+
+        if move_dir:
             if cur_dir != tdir:
                 if tdir.exists() and not _same_file(tdir, cur_dir):
-                    vids = [p for p in tdir.iterdir() if p.is_file() and p.suffix.lower() in N.VIDEO_EXT]
+                    vids = _videos(tdir)
                     if vids:
-                        raise PlanError(f"Zielordner „{folder}“ enthält bereits einen Film ({vids[0].name}) – "
+                        raise PlanError(f"Zielordner „{folder}“ enthält bereits einen Film ({vids[0]}) – "
                                         "vermutlich ein Duplikat, siehe Bereich „Duplikate“.")
                     merge = True
                     warnings.append(f"Ordner „{folder}“ existiert schon (ohne Film) – die Dateien werden "
@@ -118,24 +147,17 @@ class Fixer:
                 else:
                     ops.append({"op": "move", "src": str(cur_dir), "dst": str(tdir), "kind": "dir"})
             base = cur_dir if merge else tdir
-            if it["depth"] > 1:
-                ops_parent = cur_dir.parent
-                ops.append({"op": "rmdir_if_empty", "path": str(ops_parent)})
         else:
-            if tdir.exists():
-                vids = [p for p in tdir.iterdir() if p.is_file() and p.suffix.lower() in N.VIDEO_EXT]
-                if vids:
-                    raise PlanError(f"Zielordner „{folder}“ existiert bereits und enthält einen Film "
-                                    f"({vids[0].name}) – vermutlich ein Duplikat.")
-            else:
-                ops.append({"op": "mkdir", "path": str(tdir)})
+            if own and tdir.exists() and _videos(tdir):
+                raise PlanError(f"Zielordner „{folder}“ existiert bereits und enthält einen Film "
+                                f"({_videos(tdir)[0]}) – vermutlich ein Duplikat.")
             base = cur_dir  # Dateien werden direkt mit neuem Namen ins Ziel verschoben
 
         def dst_of(name: str) -> Path:
             return tdir / name
 
         def src_of(name: str) -> Path:
-            return (tdir if it["owns_folder"] and not merge else base) / name
+            return base / name
 
         files = it["files"]
         parts = [f["part"] for f in files]
@@ -145,15 +167,15 @@ class Fixer:
         for idx, f in enumerate(files):
             ext = _raw_ext(f["name"])
             if len(files) == 1:
-                stem = folder
+                stem = film_stem
             elif multipart:
-                stem = N.build_file_stem(folder, f["part"])
+                stem = f"{film_stem} - pt{f['part']}"
             else:
                 label = self._version_label(f, idx)
-                stem = f"{folder} - {label}"
+                stem = f"{film_stem} - {label}"
                 while stem.lower() + ext in used:
                     label += "+"
-                    stem = f"{folder} - {label}"
+                    stem = f"{film_stem} - {label}"
             new = stem + ext
             used.add(new.lower())
             new_names[f["name"]] = new
@@ -171,13 +193,13 @@ class Fixer:
                     if stem.lower().startswith(old_stem.lower()):
                         rest = stem[len(old_stem):]
                         if coll == "subs" and not rest and is_mediathek:
-                            rest = ".de"  # Mediathek-Untertitel sind deutsch, Plex braucht das Kürzel
+                            rest = ".de"  # Mediathek-Untertitel sind deutsch, mit Kürzel zeigt Kodi die Sprache an
                         new = new_stem + rest + ext
                         break
                 if new is None and coll == "subs":
                     new = prim_new_stem + N.subtitle_suffix(os.path.basename(name), "") + ext
                     if "/" in name:
-                        sub_dir = str(tdir / name.split("/")[0])
+                        sub_dir = str(base / name.split("/")[0])
                         if not any(o.get("path") == sub_dir for o in ops):
                             ops.append({"op": "rmdir_if_empty", "path": sub_dir})
                 if new is None:
@@ -190,6 +212,25 @@ class Fixer:
                 used.add(new.lower())
                 new_names[name] = new
 
+        if not own:
+            if multipart:
+                warnings.append("Mehrteilige Filme setzt Kodi nur zusammen, wenn sie in einem eigenen Ordner liegen.")
+            if it["owns_folder"]:
+                # Poster und NFO gelten im Filmordner ohne Filmnamen, daneben brauchen sie ihn
+                for name in it.get("folder_files") or []:
+                    new = self._beside_name(name, prim_new_stem)
+                    if new and new.lower() not in used:
+                        used.add(new.lower())
+                        new_names[name] = new
+                    else:
+                        warnings.append(f"„{name}“ bleibt im alten Ordner.")
+                for name in it.get("extras_dirs") or []:
+                    if name.lower() not in ("subs", "subtitles"):
+                        warnings.append(f"Der Ordner „{name}“ bleibt, wo er ist: Extras brauchen einen eigenen Filmordner.")
+            for old, new in new_names.items():
+                if dst_of(new).exists() and not _same_file(src_of(old), dst_of(new)):
+                    raise PlanError(f"„{new}“ gibt es am Ziel schon – vermutlich ein Duplikat.")
+
         for old, new in new_names.items():
             src = src_of(old)
             dst = dst_of(new)
@@ -198,7 +239,7 @@ class Fixer:
 
         if it["owns_folder"] and target.get("trash_junk") and it["junk"]:
             for name in it["junk"]:
-                ops.append({"op": "trash", "src": str((cur_dir if merge else tdir) / name)})
+                ops.append({"op": "trash", "src": str(base / name)})
 
         if merge:
             # restliche Ordnerinhalte (Poster, Extras) mitnehmen, sofern im Ziel noch nicht vorhanden
@@ -209,8 +250,12 @@ class Fixer:
                     ops.append({"op": "move", "src": str(cur_dir / name), "dst": str(tdir / name),
                                 "kind": "dir" if (cur_dir / name).is_dir() else "file"})
 
-        if (not it["owns_folder"] or merge) and not it["in_root"]:
-            ops.append({"op": "rmdir_if_empty", "path": str(cur_dir)})
+        # leer gewordene Ordner von unten nach oben entfernen
+        old_dir = cur_dir.parent if move_dir and not merge else cur_dir
+        while old_dir != lib and lib in old_dir.parents:
+            if old_dir != tdir and old_dir not in tdir.parents and (cur_dir != tdir):
+                ops.append({"op": "rmdir_if_empty", "path": str(old_dir)})
+            old_dir = old_dir.parent
 
         # Reihenfolge: Ordner-Move zuerst, dann Dateien, rmdir zuletzt
         order = {"mkdir": 0, "move": 1, "trash": 2, "rmdir_if_empty": 3}
@@ -219,8 +264,20 @@ class Fixer:
             for k in ("src", "dst", "path"):
                 if k in o:
                     o[k + "_rel"] = os.path.relpath(o[k], lib)
-        return {"item": it["id"], "library": str(lib), "folder": folder, "ops": ops, "warnings": warnings,
+        return {"item": it["id"], "library": str(lib), "folder": folder, "name": target["name"], "ops": ops,
+                "film": dict(target["film"], key=str(lib / target["folder" if own else "name"])), "warnings": warnings,
                 "noop": not any(o["op"] in ("move", "mkdir", "trash") for o in ops)}
+
+    @staticmethod
+    def _beside_name(name: str, stem: str) -> Optional[str]:
+        """poster.jpg -> "Film (1999)-poster.jpg", movie.nfo -> "Film (1999).nfo"; None = gehört nicht zum Film"""
+        base, ext = N.split_ext(name)
+        if ext == ".nfo":
+            return stem + ext if base.lower() == "movie" else None
+        kind = {"folder": "poster", "cover": "poster", "movie": "poster", "backdrop": "fanart",
+                "background": "fanart"}.get(base.lower(), base.lower())
+        known = ("poster", "fanart", "banner", "logo", "clearlogo", "clearart", "disc", "discart", "landscape", "thumb")
+        return f"{stem}-{kind}{ext}" if re.sub(r"\d+$", "", kind) in known else None
 
     @staticmethod
     def _version_label(f: dict, idx: int) -> str:
@@ -253,7 +310,7 @@ class Fixer:
         if not root.exists():
             root.mkdir(parents=True, exist_ok=True)
             try:
-                (root / ".plexignore").write_text("*\n", encoding="utf-8")
+                (root / ".nomedia").touch()  # Kodi lässt den Ordner dann beim Einlesen aus
             except OSError:
                 pass
         return root
@@ -272,6 +329,8 @@ class Fixer:
                         if done:
                             done["library"] = str(lib)
                             done["item"] = plan.get("item")
+                            if plan.get("film") and done["op"] == "move":
+                                done["film"] = plan["film"]
                             batch["ops"].append(done)
                     except (OSError, PlanError) as exc:
                         batch["errors"].append(f"{op.get('src_rel') or op.get('path_rel')}: {exc}")
@@ -337,7 +396,7 @@ class Fixer:
     def _move(src: Path, dst: Path) -> None:
         if dst.exists() and _same_file(src, dst):
             # nur Groß-/Kleinschreibung (case-insensitive FS): über Zwischenname
-            tmp = src.with_name(src.name + ".plexmod-tmp")
+            tmp = src.with_name(src.name + ".kodimod-tmp")
             os.rename(src, tmp)
             os.rename(tmp, dst)
             return
@@ -393,7 +452,7 @@ class Fixer:
             size, count = 0, 0
             for dp, _dn, fn in os.walk(root):
                 for f in fn:
-                    if f == ".plexignore":
+                    if f == ".nomedia":
                         continue
                     try:
                         size += os.path.getsize(os.path.join(dp, f))
@@ -409,7 +468,7 @@ class Fixer:
             for info in self.trash_info():
                 root = Path(info["path"])
                 for child in root.iterdir():
-                    if child.name == ".plexignore":
+                    if child.name == ".nomedia":
                         continue
                     if child.is_dir():
                         shutil.rmtree(child, ignore_errors=True)

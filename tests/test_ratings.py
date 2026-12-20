@@ -6,7 +6,7 @@ import time
 import unittest
 from pathlib import Path
 
-from plexmod.ratings import LimitReached, Ratings, parse_omdb
+from kodimod.ratings import LimitReached, Ratings, parse_omdb
 
 OMDB = {
     "Title": "Inception", "imdbRating": "8.8", "imdbVotes": "2,612,345", "Metascore": "74",
@@ -32,7 +32,7 @@ class FlowTest(unittest.TestCase):
         for n in ["Inception (2010)", "Unbekannt (2001)"]:
             (lib / n).mkdir(parents=True)
             (lib / n / (n + ".mkv")).write_bytes(b"x")
-        os.environ.update(PLEXMOD_DATA=str(self.tmp / "data"), PLEXMOD_ROOT=str(self.tmp / "Plex"),
+        os.environ.update(KODIMOD_DATA=str(self.tmp / "data"), KODIMOD_ROOT=str(self.tmp / "Plex"),
                           TMDB_API_KEY="x", OMDB_API_KEY="y")
 
     def tearDown(self):
@@ -41,7 +41,7 @@ class FlowTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_scan_to_ratings(self):
-        from plexmod.server import App
+        from kodimod.server import App
         app = App()
         app.media.ffprobe = None
 

@@ -99,7 +99,7 @@ class Ratings:
 
     def _get(self, imdb_id: str) -> dict:
         params = urllib.parse.urlencode({"i": imdb_id, "apikey": self.key})
-        req = urllib.request.Request(f"{API}?{params}", headers={"User-Agent": "plex-modifier/1.0"})
+        req = urllib.request.Request(f"{API}?{params}", headers={"User-Agent": "kodi-modifier/1.0"})
         try:
             with _OPENER.open(req, timeout=12) as resp:
                 return json.loads(resp.read().decode("utf-8"))

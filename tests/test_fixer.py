@@ -36,10 +36,10 @@ class FixerTest(unittest.TestCase):
             p.write_bytes(b"x" * size)
         (self.tmp / "Plex" / "Serien" / "Show").mkdir(parents=True)
         (self.tmp / "Plex" / "Serien" / "Show" / "S01E01.mkv").write_bytes(b"y")
-        os.environ["PLEXMOD_DATA"] = str(self.tmp / "data")
-        os.environ["PLEXMOD_ROOT"] = str(self.tmp / "Plex")
+        os.environ["KODIMOD_DATA"] = str(self.tmp / "data")
+        os.environ["KODIMOD_ROOT"] = str(self.tmp / "Plex")
         os.environ.pop("TMDB_API_KEY", None)
-        from plexmod.server import App
+        from kodimod.server import App
         self.app = App()
         self.app.media.ffprobe = None
         self.app.scanner.scan_now()
@@ -52,7 +52,7 @@ class FixerTest(unittest.TestCase):
 
     def files_now(self):
         return sorted(p.relative_to(self.lib).as_posix() for p in self.lib.rglob("*")
-                      if p.is_file() and ".plexmod-trash" not in p.parts)
+                      if p.is_file() and ".kodimod-trash" not in p.parts)
 
     def test_scan(self):
         self.assertEqual([p.name for p in self.app.config.library_roots()], ["Filme"])
@@ -69,7 +69,7 @@ class FixerTest(unittest.TestCase):
         self.assertEqual([e["rel"] for e in self.app.scanner.empty_dirs], ["Leer"])
 
     def test_autofix_and_undo(self):
-        from plexmod.server import api_autofix, api_autofix_apply, api_undo
+        from kodimod.server import api_autofix, api_autofix_apply, api_undo
         before = self.files_now()
         props = api_autofix(self.app, None, {}, {})["proposals"]
         ready = [p["id"] for p in props if p["status"] == "ready"]
@@ -86,25 +86,25 @@ class FixerTest(unittest.TestCase):
         self.assertFalse((self.lib / "Mixed").exists())
         self.assertFalse((self.lib / "Avatar (2009)" / "Subs").exists())
         self.assertNotIn("Avatar (2009)/RARBG.txt", after)  # im Papierkorb
-        self.assertTrue((self.lib / ".plexmod-trash" / ".plexignore").exists())
+        self.assertTrue((self.lib / ".kodimod-trash" / ".nomedia").exists())
 
         u = api_undo(self.app, None, {}, {"batch": res["batch"]})
         self.assertTrue(u["ok"], u)
         self.assertEqual(self.files_now(), before)
 
     def test_manual_plan(self):
-        from plexmod.server import api_apply, api_plan
+        from kodimod.server import api_apply, api_plan
         it = self.items()["VTS_01_1.VOB"]
         plan = api_plan(self.app, None, {}, {"id": it["id"], "title": "Der Pate: Teil II", "year": 1974,
                                              "tmdb_id": 240, "id_tag": "tmdb"})
-        self.assertEqual(plan["folder"], "Der Pate - Teil II (1974) {tmdb-240}")
+        self.assertEqual(plan["folder"], "Der Pate - Teil II (1974) {tmdb=240}")
         res = api_apply(self.app, None, {}, {"id": it["id"], "title": "Der Pate: Teil II", "year": 1974,
                                              "id_tag": "none"})
         self.assertTrue(res["ok"])
         self.assertIn("Der Pate - Teil II (1974)/Der Pate - Teil II (1974).VOB", self.files_now())
 
     def test_target_exists(self):
-        from plexmod.server import ApiError, api_plan
+        from kodimod.server import ApiError, api_plan
         it = self.items()["Inception.2010.720p.mkv"]
         with self.assertRaises(ApiError):
             api_plan(self.app, None, {}, {"id": it["id"], "title": "Inception", "year": 2010})
@@ -119,7 +119,7 @@ class FixerTest(unittest.TestCase):
 
 class TmdbMatchTest(unittest.TestCase):
     def test_best_match(self):
-        from plexmod.tmdb import Tmdb
+        from kodimod.tmdb import Tmdb
 
         class Cfg(dict):
             def __getitem__(self, k):

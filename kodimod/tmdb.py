@@ -118,7 +118,7 @@ class Tmdb:
         key = self.config["tmdb_api_key"]
         if not key:
             raise TmdbError("Kein TMDB-API-Key konfiguriert")
-        headers = {"Accept": "application/json", "User-Agent": "plex-modifier/1.0"}
+        headers = {"Accept": "application/json", "User-Agent": "kodi-modifier/1.0"}
         params = dict(params)
         if key.startswith("eyJ"):  # v4 Read Access Token
             headers["Authorization"] = f"Bearer {key}"

@@ -18,17 +18,21 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
+from . import layout as L
 from . import naming as N
 from .config import Config
-from .fixer import Fixer, PlanError
+from .fixer import Fixer, PlanError, id_tag_for
 from .mediainfo import MediaInfo
-from .plex import PlexError, refresh_movie_sections
+from .kodi import KodiError, check as kodi_check, update_library
 from .ratings import Ratings
 from .renames import RenameListError, build_export
 from .scanner import Scanner
 from .tmdb import Tmdb, TmdbError
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+
+
+KODI_DELAY = 20  # Sekunden Ruhe, bevor Kodi nach Umbenennungen neu einliest
 
 
 class App:
@@ -39,7 +43,7 @@ class App:
         self.ratings = Ratings(self.config.data_dir, self.config)
         self.scanner = Scanner(self.config, self.media, self.tmdb, self.ratings)
         self.fixer = Fixer(self.config, self.scanner)
-        self.last_apply = None
+        self._kodi_timer = None
 
     # ------------------------------------------------------------------ Hilfen
     def item(self, item_id: str) -> dict:
@@ -54,7 +58,8 @@ class App:
             "ffmpeg": bool(self.media.ffmpeg),
             "tmdb": self.tmdb.enabled,
             "ratings": self.ratings.enabled,
-            "plex": bool(self.config["plex_url"] and self.config["plex_token"]),
+            "kodi": bool(self.config["kodi_url"]),
+            "own_folder": self.scanner.layout.own_folder, "id_in_name": self.scanner.layout.has_id,
             "version": __version__,
         }
 
@@ -97,7 +102,7 @@ class App:
                 continue
             entry["suggestion"] = s
             req = {"title": s["title"], "year": s["year"], "edition": s.get("edition"),
-                   "tmdb_id": s.get("tmdb_id"), "imdb_id": s.get("imdb_id"), "trash_junk": False}
+                   "tmdb_id": s.get("tmdb_id"), "imdb_id": s.get("imdb_id"), "original_title": s.get("original_title"), "trash_junk": False}
             try:
                 target = self.fixer.target_from_request(it, req)
                 plan = self.fixer.plan(it, target)
@@ -107,15 +112,15 @@ class App:
                 continue
             if plan["noop"]:
                 continue
-            key = it["library"] + "|" + target["folder"].lower()
+            key = it["library"] + "|" + (target["folder"] if target["own_folder"] else target["name"]).lower()
             if key in targets:
-                entry.update(status="conflict", reason="Gleicher Zielordner wie ein anderer Film – Duplikat?")
+                entry.update(status="conflict", reason="Gleiches Ziel wie ein anderer Film – Duplikat?")
             else:
                 targets[key] = it["id"]
                 entry.update(status="ready" if s.get("auto_ok") else "check",
-                             to=target["folder"], ops=len(plan["ops"]),
+                             to=s["show"], ops=len(plan["ops"]),
                              reason="" if s.get("auto_ok") else
-                             f"Liste und TMDB sind sich uneinig. TMDB schlägt vor: {s['alt']['folder']}" if s.get("alt")
+                             f"Liste und TMDB sind sich uneinig. TMDB schlägt vor: {s['alt']['show']}" if s.get("alt")
                              else "Unsicherer Treffer – bitte prüfen")
             props.append(entry)
         order = {"ready": 0, "check": 1, "conflict": 2, "manual": 3}
@@ -124,14 +129,23 @@ class App:
 
     def after_change(self) -> None:
         self.scanner.scan_now()
-        if self.config["plex_url"] and self.config["plex_token"]:
-            threading.Thread(target=self._plex_refresh_quiet, daemon=True).start()
+        if self.config["kodi_url"]:
+            # mehrere Änderungen kurz nacheinander -> ein einziger Scan in Kodi
+            if self._kodi_timer:
+                self._kodi_timer.cancel()
+            self._kodi_timer = threading.Timer(KODI_DELAY, self._kodi_update_quiet)
+            self._kodi_timer.daemon = True
+            self._kodi_timer.start()
 
-    def _plex_refresh_quiet(self) -> None:
+    def kodi_update(self) -> None:
+        c = self.config
+        update_library(c["kodi_url"], c["kodi_user"], c["kodi_password"], bool(c["kodi_clean"]))
+
+    def _kodi_update_quiet(self) -> None:
         try:
-            refresh_movie_sections(self.config["plex_url"], self.config["plex_token"])
-        except PlexError as exc:
-            print(f"[plex] {exc}")
+            self.kodi_update()
+        except KodiError as exc:
+            print(f"[kodi] {exc}", flush=True)
 
 
 class ApiError(Exception):
@@ -269,7 +283,7 @@ def api_apply(app: App, req, q, body):
         raise ApiError(400, str(exc)) from exc
     if plan["noop"]:
         return {"ok": True, "noop": True}
-    batch = app.fixer.apply([plan], f"Umbenannt: {target['folder']}")
+    batch = app.fixer.apply([plan], f"Umbenannt: {target['name'].rsplit('/', 1)[-1]}")
     if body.get("tmdb_id"):
         try:
             m = app.tmdb.details(int(body["tmdb_id"]))
@@ -282,7 +296,9 @@ def api_apply(app: App, req, q, body):
     if m:
         # Neuer Ordner -> neues Item; Match direkt setzen
         for new in app.scanner.items:
-            if new["dir_abs"].endswith(os.sep + target["folder"]):
+            here = new["dir_abs"] if target["own_folder"] else \
+                os.path.join(new["dir_abs"], N.split_ext(new["primary"])[0])
+            if here == plan["film"]["key"]:
                 app.scanner.set_match(new, m)
     return {"ok": not batch["errors"], "errors": batch["errors"], "batch": batch["id"]}
 
@@ -305,7 +321,7 @@ def api_autofix_apply(app: App, req, q, body):
         try:
             target = app.fixer.target_from_request(it, {
                 "title": s["title"], "year": s["year"], "edition": s.get("edition"),
-                "tmdb_id": s.get("tmdb_id"), "imdb_id": s.get("imdb_id"),
+                "tmdb_id": s.get("tmdb_id"), "imdb_id": s.get("imdb_id"), "original_title": s.get("original_title"),
                 "trash_junk": bool(body.get("trash_junk"))})
             plans.append(app.fixer.plan(it, target))
         except PlanError as exc:
@@ -410,7 +426,8 @@ def api_trash_empty(app: App, req, q, body):
 @route("GET", r"/api/settings")
 def api_settings(app: App, req, q, body):
     return {"settings": app.config.public(), "detected_libraries": [str(p) for p in app.config.library_roots()],
-            "data_dir": str(app.config.data_dir), "capabilities": app.capabilities()}
+            "layouts": [{"key": k, "label": a, "desc": b, "format": f} for k, (a, b, f) in L.PRESETS.items()],
+            "layout_fields": L.FIELDS, "data_dir": str(app.config.data_dir), "capabilities": app.capabilities()}
 
 
 @route("GET", r"/api/ratings")
@@ -430,8 +447,14 @@ def api_ratings_check(app: App, req, q, body):
 def api_settings_save(app: App, req, q, body):
     old_key = app.config["tmdb_api_key"]
     old_omdb = app.config["omdb_api_key"]
-    old_libs = (app.config["plex_root"], list(app.config["libraries"] or []))
-    app.config.update(body.get("settings") or {})
+    new = body.get("settings") or {}
+    if new.get("layout") == "custom":
+        try:
+            L.Layout(str(new.get("layout_custom") or ""))
+        except L.LayoutError as exc:
+            raise ApiError(400, f"Ablageformat: {exc}") from exc
+    old_libs = (app.config["media_root"], list(app.config["libraries"] or []), app.scanner.layout.format)
+    app.config.update(new)
     if app.config["omdb_api_key"] != old_omdb:
         app.ratings.blocked_until = 0
         app.ratings.last_error = None
@@ -439,7 +462,7 @@ def api_settings_save(app: App, req, q, body):
     if app.config["tmdb_api_key"] != old_key:
         for it in app.scanner.items:
             it.pop("match_failed", None)
-    if (app.config["plex_root"], list(app.config["libraries"] or [])) != old_libs or \
+    if (app.config["media_root"], list(app.config["libraries"] or []), app.scanner.layout.format) != old_libs or \
             app.config["tmdb_api_key"] != old_key:
         app.scanner.start_scan()
     else:
@@ -450,13 +473,61 @@ def api_settings_save(app: App, req, q, body):
     return api_settings(app, req, q, body)
 
 
-@route("POST", r"/api/plex/refresh")
-def api_plex_refresh(app: App, req, q, body):
+@route("POST", r"/api/layout/preview")
+def api_layout_preview(app: App, req, q, body):
+    """Vorschau eines Ablageformats, ohne etwas zu speichern."""
     try:
-        names = refresh_movie_sections(app.config["plex_url"], app.config["plex_token"])
-    except PlexError as exc:
+        lay = L.Layout(L.format_of(body.get("layout") or "", body.get("custom") or ""))
+    except L.LayoutError as exc:
+        return {"ok": False, "error": str(exc)}
+    tag = body.get("id_tag") or "none"
+
+    def path(title, year, tmdb, imdb, ext, **kw):
+        folder, stem = lay.render(titel=title, jahr=year, id=id_tag_for(tag, tmdb, imdb), **kw)
+        return "/".join(x for x in (folder, stem) if x) + ext
+
+    samples = [path("Matrix", 1999, 603, "tt0133093", ".mkv", original="The Matrix", aufloesung="1080p"),
+               path("Matrix", 1999, 603, "tt0133093", ".de.srt", original="The Matrix", aufloesung="1080p"),
+               path("Das Boot", 1981, 387, "tt0082096", ".mkv", original="Das Boot", edition="Director's Cut",
+                    aufloesung="2160p")]
+    # ein paar Filme aus der eigenen Bibliothek, die sich ändern würden
+    mine = []
+    with app.scanner.lock:
+        for it in app.scanner.items:
+            s = it.get("suggestion")
+            if len(mine) >= 3:
+                break
+            if not s or s.get("conflict"):
+                continue
+            ext = os.path.splitext(it["primary"])[1]
+            cur = os.path.join(it["dir"], it["primary"]) if it["dir"] else it["primary"]
+            new = path(s["title"], s["year"], s.get("tmdb_id"), s.get("imdb_id"), ext, original=s.get("original_title"),
+                       edition=s.get("edition"), aufloesung=it.get("resolution"))
+            if new != cur and not lay.conforms(it["dir"], N.split_ext(it["primary"])[0], len(it["files"]) > 1):
+                mine.append({"from": cur, "to": new})
+    return {"ok": True, "format": lay.format, "own_folder": lay.own_folder, "has_id": lay.has_id, "samples": samples,
+            "mine": mine, **app.scanner.layout_stats(lay)}
+
+
+@route("POST", r"/api/kodi/refresh")
+def api_kodi_refresh(app: App, req, q, body):
+    try:
+        app.kodi_update()
+    except KodiError as exc:
         raise ApiError(502, str(exc)) from exc
-    return {"ok": True, "sections": names}
+    return {"ok": True}
+
+
+@route("POST", r"/api/kodi/check")
+def api_kodi_check(app: App, req, q, body):
+    """Verbindung mit den (noch ungespeicherten) Eingaben testen."""
+    pw = body.get("password") or ""
+    if pw == "********":
+        pw = app.config["kodi_password"]
+    try:
+        return {"ok": True, "version": kodi_check(body.get("url") or "", body.get("user") or "", pw)}
+    except KodiError as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 class RawResponse:
@@ -467,7 +538,7 @@ class RawResponse:
 # ---------------------------------------------------------------------- Handler
 class Handler(BaseHTTPRequestHandler):
     app: App = None  # type: ignore
-    server_version = f"plex-modifier/{__version__}"
+    server_version = f"kodi-modifier/{__version__}"
 
     def log_message(self, fmt, *args):  # nur Fehler loggen
         if args and str(args[1] if len(args) > 1 else "").startswith(("4", "5")):
@@ -509,7 +580,7 @@ class Handler(BaseHTTPRequestHandler):
     def _handle(self, method: str) -> None:
         if not self._auth_ok():
             self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="Plex Modifier"')
+            self.send_header("WWW-Authenticate", 'Basic realm="Kodi Modifier"')
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -614,7 +685,7 @@ def main() -> None:
     bind = app.config["bind"] or "0.0.0.0"
     port = _find_port(bind, int(app.config["port"] or 8787))
     if port != int(app.config["port"]):
-        print(f"[plex-modifier] Port {app.config['port']} belegt – nutze {port}")
+        print(f"[kodi-modifier] Port {app.config['port']} belegt – nutze {port}")
     try:
         (app.config.data_dir / "port").write_text(str(port), encoding="utf-8")
     except OSError:
@@ -622,11 +693,11 @@ def main() -> None:
     httpd = ThreadingHTTPServer((bind, port), Handler)
     httpd.daemon_threads = True
     libs = ", ".join(str(p) for p in app.config.library_roots()) or "(keine gefunden!)"
-    print(f"[plex-modifier] v{__version__} – Bibliotheken: {libs}")
-    print(f"[plex-modifier] Daten: {app.config.data_dir}")
-    print(f"[plex-modifier] ffprobe: {'ja' if app.media.ffprobe else 'nein'}, "
+    print(f"[kodi-modifier] v{__version__} – Bibliotheken: {libs}")
+    print(f"[kodi-modifier] Daten: {app.config.data_dir}")
+    print(f"[kodi-modifier] ffprobe: {'ja' if app.media.ffprobe else 'nein'}, "
           f"TMDB: {'ja' if app.tmdb.enabled else 'nein'}")
-    print(f"[plex-modifier] Web-Oberfläche: http://{_lan_ip()}:{port}/", flush=True)
+    print(f"[kodi-modifier] Web-Oberfläche: http://{_lan_ip()}:{port}/", flush=True)
     app.scanner.start_scan()
     try:
         httpd.serve_forever()

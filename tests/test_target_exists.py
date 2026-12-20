@@ -10,8 +10,8 @@ class TargetExistsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.lib = self.tmp / "Plex" / "Filme"
-        os.environ["PLEXMOD_DATA"] = str(self.tmp / "data")
-        os.environ["PLEXMOD_ROOT"] = str(self.tmp / "Plex")
+        os.environ["KODIMOD_DATA"] = str(self.tmp / "data")
+        os.environ["KODIMOD_ROOT"] = str(self.tmp / "Plex")
         os.environ.pop("TMDB_API_KEY", None)
 
     def tearDown(self):
@@ -22,7 +22,7 @@ class TargetExistsTest(unittest.TestCase):
             p = self.lib / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(b"x")
-        from plexmod.server import App
+        from kodimod.server import App
         self.app = App()
         self.app.media.ffprobe = None
         self.app.scanner.scan_now()
@@ -40,7 +40,7 @@ class TargetExistsTest(unittest.TestCase):
         self.assertEqual(set(dups[0]["items"]), {its["Honig im Kopf"]["id"], its["Honig im Kopf (2014)"]["id"]})
 
     def test_target_without_film_is_merged(self):
-        from plexmod.server import api_apply, api_plan, api_undo
+        from kodimod.server import api_apply, api_plan, api_undo
         its = self.make(["Honig im Kopf/Honig im Kopf.mkv", "Honig im Kopf/poster.jpg",
                          "Honig im Kopf (2014)/folder.jpg"])
         it = its["Honig im Kopf"]
@@ -50,7 +50,7 @@ class TargetExistsTest(unittest.TestCase):
         res = api_apply(self.app, None, {}, req)
         self.assertTrue(res["ok"], res)
         files = sorted(p.relative_to(self.lib).as_posix() for p in self.lib.rglob("*")
-                       if p.is_file() and ".plexmod-trash" not in p.parts)
+                       if p.is_file() and ".kodimod-trash" not in p.parts)
         self.assertEqual(files, ["Honig im Kopf (2014)/Honig im Kopf (2014).mkv",
                                  "Honig im Kopf (2014)/folder.jpg", "Honig im Kopf (2014)/poster.jpg"])
         self.assertFalse((self.lib / "Honig im Kopf").exists())  # alter Ordner aufgeräumt

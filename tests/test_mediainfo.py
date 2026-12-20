@@ -1,8 +1,8 @@
 """Laufzeit aus ffprobe-Ausgaben und Neu-Abgleich, wenn die Laufzeit nachkommt."""
 import unittest
 
-from plexmod.mediainfo import extract_duration, parse_hms
-from plexmod.scanner import Scanner
+from kodimod.mediainfo import extract_duration, parse_hms
+from kodimod.scanner import Scanner
 
 
 class DurationTests(unittest.TestCase):

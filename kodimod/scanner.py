@@ -1,4 +1,4 @@
-"""Durchsucht die Film-Bibliotheken und bewertet die Plex-Konformität."""
+"""Durchsucht die Film-Bibliotheken und prüft die Namen gegen das gewählte Ablageformat."""
 from __future__ import annotations
 
 import hashlib
@@ -11,7 +11,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
+from . import layout as L
 from . import naming as N
+from .fixer import id_tag_for
 from .ratings import LimitReached, RatingsError
 from .renames import RenameList
 from .tmdb import TmdbError
@@ -25,15 +27,19 @@ SAMPLE_RE = re.compile(r"(?:^|[\s._-])sample(?:$|[\s._-])", re.I)
 SEVERITY = {"error": 3, "warn": 2, "info": 1}
 
 ISSUE_TEXT = {
-    "loose_file": ("error", "Datei liegt lose im Bibliotheksordner – Plex erwartet einen eigenen Ordner pro Film."),
+    "loose_file": ("error", "Datei liegt lose im Bibliotheksordner – das gewählte Format sieht einen eigenen Ordner pro Film vor."),
     "shared_folder": ("error", "Mehrere verschiedene Filme liegen im selben Ordner."),
-    "folder_format": ("error", "Ordnername entspricht nicht dem Muster „Titel (Jahr)“."),
-    "no_year": ("error", "Erscheinungsjahr fehlt im Namen – Plex erwartet „Titel (Jahr)“."),
+    "folder_format": ("error", "Ordnername entspricht nicht dem gewählten Format."),
+    "no_year": ("error", "Erscheinungsjahr fehlt im Namen – Kodi braucht es, um gleichnamige Filme zu unterscheiden."),
     "unclear": ("error", "Titel ist nicht erkennbar – bitte manuell zuordnen."),
     "release_junk": ("warn", "Release-Tags im Namen (z.B. 1080p, x264, German)."),
-    "file_mismatch": ("warn", "Dateiname passt nicht zum Ordnernamen."),
+    "file_mismatch": ("warn", "Dateiname entspricht nicht dem gewählten Format."),
     "sub_mismatch": ("warn", "Untertitel-Dateien passen nicht zum Dateinamen des Films."),
     "duplicate": ("warn", "Film ist mehrfach vorhanden."),
+    "location": ("warn", "Film liegt nicht an der Stelle, die das gewählte Format vorsieht."),
+    "own_folder": ("warn", "Film liegt in einem eigenen Ordner, das gewählte Format sieht keinen vor."),
+    "extras_dir": ("info", "Bonusmaterial erkennt Kodi nur in einem Ordner namens „Extras“. Andere Ordner liest es "
+                           "eventuell als eigene Filme ein."),
     "nested": ("info", "Ordner ist in einem Unterordner verschachtelt."),
     "junk_files": ("info", "Überflüssige Dateien im Ordner (Samples, .txt, .url …)."),
     "versions": ("info", "Mehrere Versionen desselben Films im Ordner."),
@@ -183,7 +189,7 @@ class Scanner:
         empty: list[dict] = []
         if not roots:
             with self.lock:
-                self.status["error"] = (f"Keine Bibliothek gefunden – existiert „{self.config['plex_root']}“? "
+                self.status["error"] = (f"Keine Bibliothek gefunden – existiert „{self.config['media_root']}“? "
                                         "Pfade in den Einstellungen prüfen.")
         for lib in roots:
             excl = self.config.excluded_top_dirs(lib)
@@ -212,6 +218,10 @@ class Scanner:
             self.version += 1
             self.status.update(last_scan=time.time(), duration=round(time.time() - t0, 2),
                                progress=len(items), total=len(items), message="")
+
+    @property
+    def layout(self) -> L.Layout:
+        return L.from_config(self.config)
 
     def _walk(self, lib: Path, d: Path, excl: set, items: list, empty: list) -> bool:
         """Rekursiv; gibt zurück, ob im Teilbaum Videos liegen."""
@@ -283,9 +293,11 @@ class Scanner:
 
         groups = self._group_videos(d, lib, videos)
         is_root = d == lib
-        owns = (not is_root) and len(groups) == 1 and not child_video
         rel_dir = "" if is_root else str(d.relative_to(lib))
-        depth = 0 if is_root else len(d.relative_to(lib).parts)
+        parts = [] if is_root else list(d.relative_to(lib).parts)
+        depth = len(parts)
+        in_category = self.layout.is_category(parts)   # "A", "1990er": auch mit nur einem Film kein Filmordner
+        owns = (not is_root) and len(groups) == 1 and not child_video and not in_category
 
         claimed: set = set()
         for g in groups:
@@ -299,6 +311,7 @@ class Scanner:
                 "folder_name": "" if is_root else d.name,
                 "owns_folder": owns,
                 "in_root": is_root,
+                "in_category": in_category,
                 "shared": (not is_root) and len(groups) > 1,
                 "has_children": child_video,
                 "depth": depth,
@@ -333,7 +346,7 @@ class Scanner:
             for name in subs:
                 if name not in claimed:
                     it["subs"].append(name)
-            # Untertitel in "Subs"/"Subtitles"-Ordnern findet Plex nicht -> mit aufnehmen
+            # Untertitel in "Subs"/"Subtitles"-Ordnern -> mit aufnehmen und neben den Film legen
             for ed in extras_dirs:
                 if ed.lower() not in ("subs", "subtitles"):
                     continue
@@ -357,7 +370,14 @@ class Scanner:
             pparse = N.parse_name(it["primary"], is_file=True, folder=it["folder_name"] or None)
             it["folder_parse"] = fparse
             it["file_parse"] = pparse
-            it["parsed"] = it["parsed_base"] = self._merge_parse(fparse if owns else None, pparse)
+            base = self._merge_parse(fparse if owns else None, pparse)
+            # schon sauber benannt: Titel, Jahr und Edition stehen eindeutig fest
+            vals = L.recognise(self.layout, it["folder_name"] if owns else "", N.split_ext(it["primary"])[0])
+            it["clean"] = bool(vals)
+            if vals:
+                base.update(title=vals.get("titel") or vals["original"], year=int(vals["jahr"]),
+                            edition=vals.get("edition") or base.get("edition"))
+            it["parsed"] = it["parsed_base"] = base
             it["match_key"] = f"{it['parsed']['title']}|{it['parsed']['year']}|{it['parsed'].get('tmdb')}"
         return True
 
@@ -372,6 +392,9 @@ class Scanner:
                 p["part"] = int(re.search(r"\d+", stem).group(0))
                 p["title"] = ""
             v["part"] = p["part"]
+            vals = L.recognise(self.layout, "", stem)
+            if vals:
+                p["title"], p["year"] = vals.get("titel") or vals["original"], int(vals["jahr"])
             v["parsed_title"] = p["title"]
             title_unclear = N.is_unclear_title(p["title"])
             if folder_clear and (title_unclear or N.similarity(p["title"], folder_parse["title"]) >= 0.8):
@@ -498,37 +521,7 @@ class Scanner:
             codes.append("mediathek")
             if mt.get("episode"):
                 codes.append("episode")
-        if it["in_root"]:
-            codes.append("loose_file")
-        if not it["in_root"] and (it["shared"] or it["has_children"]):
-            codes.append("shared_folder")
-        if it["owns_folder"]:
-            fprobs = N.check_folder_name(it["folder_name"])
-            fp = it["folder_parse"]
-            year_only = fprobs == ["folder_format"] and fp and not fp["year"] and \
-                not N.is_unclear_title(fp["title"])
-            if year_only:
-                codes.append("no_year")  # Ordner ist nur wegen des fehlenden Jahres falsch
-            else:
-                codes.extend(fprobs)
-            if not fprobs:
-                for f in it["files"]:
-                    if N.check_file_name(f["name"], it["folder_name"]):
-                        codes.append("file_mismatch")
-                        break
-                if len(it["files"]) > 1 and not any(f["part"] for f in it["files"]):
-                    codes.append("versions")
-            if it["depth"] > 1:
-                codes.append("nested")
-            if it["folder_parse"] and it["folder_parse"]["junk"]:
-                codes.append("release_junk")
-            if it["junk"]:
-                codes.append("junk_files")
-            stems = [N.split_ext(f["name"])[0].lower() for f in it["files"]]
-            if any(not any(s.lower().startswith(st) for st in stems) for s in it["subs"]):
-                codes.append("sub_mismatch")
-        elif it["file_parse"]["junk"] and not N.is_unclear_title(p["title"]):
-            codes.append("release_junk")
+        codes.extend(self._check_place(it))
         if N.is_unclear_title(p["title"]):
             codes.append("unclear")
         elif not p["year"]:
@@ -546,6 +539,69 @@ class Scanner:
         r = self.ratings.cached(self._imdb_id(it)) if self.ratings else None
         it["ratings"] = r
 
+    def _check_place(self, it: dict) -> list[str]:
+        """Ordner, Dateiname und Ort gegen das gewählte Format prüfen."""
+        lay = self.layout
+        title_ok = not N.is_unclear_title(it["parsed"]["title"])
+        codes: list[str] = []
+        stems = [N.split_ext(f["name"])[0] for f in it["files"]]
+        multi = len(stems) > 1
+        parts = list(Path(it["dir"]).parts) if it["dir"] else []
+
+        def file_codes(known):
+            """-> (Codes, Werte aus dem Dateinamen)"""
+            got = [lay.match_file(s, known, multi) for s in stems]
+            if all(got):
+                return [], got[0]
+            # Nur das Jahr fehlt: dafür gibt es schon "Jahr fehlt"
+            return ([] if known is None and title_ok and not it["file_parse"]["year"] else ["file_mismatch"]), None
+
+        vals = None
+        if lay.own_folder and not it["owns_folder"]:
+            codes.append("loose_file" if it["in_root"] or it.get("in_category") else "shared_folder")
+            if it["file_parse"]["junk"] and title_ok:
+                codes.append("release_junk")
+        elif lay.own_folder:
+            known = lay.match_folder(it["folder_name"])
+            fp = it["folder_parse"]
+            if known:
+                fc, vals = file_codes(known)
+                codes.extend(fc)
+                parts = parts[:-1]
+            elif title_ok and fp and not fp["year"] and not fp["junk"]:
+                codes.append("no_year")  # Ordner ist nur wegen des fehlenden Jahres falsch
+            else:
+                codes.append("folder_format")
+                if fp and fp["junk"]:
+                    codes.append("release_junk")
+            low = [s.lower() for s in stems]
+            if any(not any(s.lower().startswith(st) for st in low) for s in it["subs"]):
+                codes.append("sub_mismatch")
+        elif it["owns_folder"]:
+            codes.append("own_folder")
+            if it["file_parse"]["junk"] and title_ok:
+                codes.append("release_junk")
+        else:
+            fc, vals = file_codes(None)
+            codes.extend(fc)
+            if fc and it["file_parse"]["junk"] and title_ok:
+                codes.append("release_junk")
+
+        if vals and not lay.right_place(parts, vals):
+            # Sammlungsordner wie "Harry Potter/" stören Kodi nicht; alte Sortierordner ("A", "1990er") räumen wir auf
+            sorting = any(L.SORT_DIR_RE.fullmatch(p) for p in parts)
+            codes.append("location" if lay.cats or sorting else "nested")
+        elif it["owns_folder"] and it["depth"] > 1 and not vals and not lay.cats:
+            codes.append("nested")
+        if it["owns_folder"]:
+            if multi and not any(f["part"] for f in it["files"]):
+                codes.append("versions")
+            if it["junk"]:
+                codes.append("junk_files")
+            if any(x.lower() not in ("extras", "subs", "subtitles", "sample", "samples") for x in it["extras_dirs"]):
+                codes.append("extras_dir")
+        return codes
+
     @staticmethod
     def _set_status(it: dict) -> None:
         sev = max((SEVERITY[i["severity"]] for i in it["issues"]), default=0)
@@ -553,13 +609,18 @@ class Scanner:
         it["needs_fix"] = any(i["severity"] in ("error", "warn") and i["code"] != "duplicate"
                               for i in it["issues"])
 
-    def _id_tag(self, sugg: dict) -> Optional[str]:
-        mode = self.config["folder_id_tag"]
-        if mode == "tmdb" and sugg.get("tmdb_id"):
-            return f"tmdb-{sugg['tmdb_id']}"
-        if mode == "imdb" and sugg.get("imdb_id"):
-            return f"imdb-{sugg['imdb_id']}"
-        return None
+    def name_for(self, it: dict, sugg: dict, lay: Optional[L.Layout] = None) -> dict:
+        """Pfad nach dem gewählten Format. folder = Ziel ohne Endung (Filmordner bzw. Datei), show = Anzeige."""
+        lay = lay or self.layout
+        tag = id_tag_for(self.config["folder_id_tag"], sugg.get("tmdb_id"), sugg.get("imdb_id"))
+        folder, stem = lay.render(titel=sugg["title"], jahr=sugg["year"], original=sugg.get("original_title"),
+                                  edition=sugg.get("edition"), id=tag, aufloesung=it.get("resolution"))
+        ext = os.path.splitext(it["primary"])[1]
+        path = f"{folder}/{stem}" if folder else stem
+        if not lay.own_folder:
+            return {"folder": path, "show": path + ext}
+        same = folder.rsplit("/", 1)[-1] == stem
+        return {"folder": folder, "show": folder + "/" + ("" if same else stem + ext)}
 
     @staticmethod
     def _same_film(hit: dict, m: dict) -> bool:
@@ -600,6 +661,7 @@ class Scanner:
         sugg = {"title": title, "year": hit["year"], "edition": hit["edition"],
                 "tmdb_id": same["id"] if same else hit["tmdb_id"],
                 "imdb_id": same.get("imdb_id") if same else None,
+                "original_title": same.get("original_title") if same else None,
                 "source": "list", "confidence": 0.98 if same else 0.9,
                 "list_via": hit["via"], "list_old": hit["old"], "list_runtime": hit["runtime"],
                 "list_minutes": round(hit["seconds"] / 60) if hit["seconds"] else None,
@@ -608,9 +670,29 @@ class Scanner:
         if state in ("dispute", "pending") or hit["runtime"] == "other":
             sugg["confidence"] = 0.7  # nur nach Prüfung übernehmen
         if state == "dispute":
-            sugg["alt"] = dict(base, folder=N.build_folder_name(base["title"], base["year"], base.get("edition"),
-                                                                self._id_tag(base)))
+            sugg["alt"] = dict(base, **self.name_for(it, base))
         return sugg
+
+    def _target_taken(self, it: dict, folder: str) -> bool:
+        target, cur = Path(it["library"]) / folder, Path(it["dir_abs"])
+        try:
+            if self.layout.own_folder:
+                if target == cur or not target.is_dir() or os.path.samefile(target, cur):
+                    return False
+                with os.scandir(target) as entries:
+                    return any(e.is_file() and N.split_ext(e.name)[1] in N.VIDEO_EXT for e in entries)
+            own = {f["name"] for f in it["files"]} if target.parent == cur else set()
+            return any((target.parent / (target.name + ext)).exists() and target.name + ext not in own
+                       for ext in {N.split_ext(f["name"])[1] for f in it["files"]} | {".mkv", ".mp4", ".avi"})
+        except OSError:
+            return False
+
+    def layout_stats(self, lay: L.Layout) -> dict:
+        """Wie viele Filme passen schon zu diesem Format? (für die Vorschau in den Einstellungen)"""
+        with self.lock:
+            ok = sum(1 for it in self.items if all(
+                lay.conforms(it["dir"], N.split_ext(f["name"])[0], len(it["files"]) > 1) for f in it["files"]))
+            return {"movies": len(self.items), "fit": ok}
 
     def refresh_suggestions(self) -> None:
         """Nach Import/Entfernen der Liste: alle Vorschläge neu berechnen."""
@@ -630,19 +712,26 @@ class Scanner:
                         disputed=sum(1 for s in hits if s["tmdb_state"] == "dispute"))
 
     def suggest(self, it: dict) -> Optional[dict]:
-        """Vorschlag für den Plex-konformen Namen (aus der Liste, TMDB oder dem Dateinamen)."""
+        """Vorschlag für den neuen Namen (aus der Liste, TMDB oder dem Dateinamen)."""
         p = it["parsed"]
         m = it.get("match")
         lang_mode = self.config["title_language"]
         sugg = None
+        sure = m if m and not m.get("ambiguous") and m.get("confidence", 0) >= 0.8 else {}
         # ab 60 % vorschlagen (unter 80 % nur zum Prüfen, nicht im Auto-Fix vorausgewählt);
         # mehrdeutige Treffer (gleichnamige Filme) muss der Nutzer selbst wählen
-        if m and m.get("confidence", 0) >= 0.6 and m.get("year") and not m.get("ambiguous"):
+        if it.get("clean") and it["owns_folder"]:
+            # Name ist schon sauber, nur Ort oder Aufbau passt nicht (z.B. Format gewechselt): Titel nicht anfassen
+            sugg = {"title": p["title"], "year": p["year"], "edition": p.get("edition"),
+                    "tmdb_id": sure.get("id") or p.get("tmdb"), "imdb_id": sure.get("imdb_id") or p.get("imdb"),
+                    "original_title": sure.get("original_title"), "source": "name", "confidence": 0.95}
+        elif m and m.get("confidence", 0) >= 0.6 and m.get("year") and not m.get("ambiguous"):
             title = m["original_title"] if lang_mode == "original" else m["title"]
             if lang_mode == "parsed" and p["title"] and not N.is_unclear_title(p["title"]):
                 title = p["title"]
             sugg = {"title": title, "year": m["year"], "edition": p.get("edition"),
                     "tmdb_id": m.get("id"), "imdb_id": m.get("imdb_id"), "source": "tmdb",
+                    "original_title": m.get("original_title"),
                     "confidence": m["confidence"],
                     "year_from_name": bool(p["year"]),
                     "tmdb_runtime": m.get("runtime"),
@@ -656,25 +745,15 @@ class Scanner:
         sugg = self._list_suggestion(it, sugg) or sugg
         if not sugg:
             return None
-        id_tag = self._id_tag(sugg)
-        sugg["folder"] = N.build_folder_name(sugg["title"], sugg["year"], sugg.get("edition"), id_tag)
-        sugg["id_tag"] = id_tag
+        sugg.update(self.name_for(it, sugg))
         sugg["auto_ok"] = sugg["confidence"] >= 0.8
         mt = (it.get("file_parse") or {}).get("mediathek")
         if mt and mt.get("episode"):
             sugg["auto_ok"] = False
-        # Zielordner existiert schon (anderer Film dort)? -> kein Auto-Fix
-        tdir = Path(it["library"]) / sugg["folder"]
-        cur = Path(it["dir_abs"])
-        try:
-            if tdir != cur and tdir.is_dir() and not os.path.samefile(tdir, cur):
-                with os.scandir(tdir) as entries:
-                    has_video = any(N.split_ext(e.name)[1] in N.VIDEO_EXT for e in entries if e.is_file())
-                if has_video:
-                    sugg["conflict"] = "Zielordner existiert bereits mit einem Film – vermutlich ein Duplikat."
-                    sugg["auto_ok"] = False
-        except OSError:
-            pass
+        # Ziel gibt es schon (anderer Film dort)? -> kein Auto-Fix
+        if self._target_taken(it, sugg["folder"]):
+            sugg["conflict"] = "Am Ziel liegt schon ein Film – vermutlich ein Duplikat."
+            sugg["auto_ok"] = False
         return sugg
 
     # ------------------------------------------------------------------ Duplikate
@@ -696,6 +775,8 @@ class Scanner:
         # Vorschlag zeigt auf einen Ordner, in dem schon ein anderer Film liegt
         # (z.B. "Honig im Kopf" ohne Jahr -> "Honig im Kopf (2014)" gibt es schon)
         owner = {os.path.normcase(it["dir_abs"]): it for it in items if it["owns_folder"]}
+        for it in items:
+            owner.setdefault(os.path.normcase(os.path.join(it["dir_abs"], N.split_ext(it["primary"])[0])), it)
         for it in items:
             s = it.get("suggestion") or {}
             if not s.get("folder"):
@@ -850,7 +931,7 @@ class Scanner:
                     self._retry_ratings(self.ratings.blocked_until - time.time())
                     break
                 except RatingsError as exc:
-                    print(f"[plex-modifier] Bewertungen: {exc}", flush=True)
+                    print(f"[kodi-modifier] Bewertungen: {exc}", flush=True)
                     self.ratings.last_error = str(exc)
                     with self.lock:
                         self.status["ratings_note"] = str(exc)

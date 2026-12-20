@@ -1,9 +1,8 @@
-"""Parsen von Datei-/Ordnernamen und Erzeugen Plex-konformer Namen.
+"""Parsen von Datei-/Ordnernamen: Titel, Jahr, Edition, IDs, Teile.
 
-Plex-Konvention für Filme:
+Wie die fertigen Namen aussehen, legt layout.py fest. Kodis Konvention für Filme:
     /Filme/Titel (Jahr)/Titel (Jahr).mkv
-    /Filme/Titel (Jahr) {tmdb-603}/Titel (Jahr) {tmdb-603}.mkv
-    /Filme/Titel (Jahr) {edition-Director's Cut}/Titel (Jahr) {edition-Director's Cut}.mkv
+    /Filme/Titel (Jahr) {tmdb=603}/Titel (Jahr) {tmdb=603}.mkv
     /Filme/Titel (Jahr)/Titel (Jahr) - pt1.mkv   (mehrteilig)
 """
 from __future__ import annotations
@@ -23,7 +22,7 @@ IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tbn", ".webp"}
 JUNK_EXT = {".txt", ".url", ".lnk", ".exe", ".bat", ".html", ".htm", ".sfv", ".md5",
             ".par2", ".torrent", ".part", ".!qb", ".crdownload", ".db", ".ds_store"}
 
-# Unterordner, die Plex als Extras behandelt (bzw. die wir nicht als Film zählen)
+# Unterordner mit Bonusmaterial, Untertiteln usw., die wir nicht als Film zählen
 EXTRAS_DIRS = {
     "behind the scenes", "deleted scenes", "featurettes", "interviews", "scenes",
     "shorts", "trailers", "other", "extras", "sample", "samples", "subs", "subtitles",
@@ -34,15 +33,11 @@ LOCAL_EXTRA_SUFFIXES = (
     "-short", "-trailer", "-other", "-extra",
 )
 
-TAG_RE = re.compile(r"\{(tmdb|imdb|tvdb|edition)-([^}]*)\}", re.I)
+TAG_RE = re.compile(r"\{(tmdb|imdb|tvdb|edition)[-=]([^}]*)\}", re.I)  # {edition-…} schreibt Plex
 ALT_ID_RE = re.compile(r"\[(tmdbid|imdbid|tvdbid|tmdb|imdb)[-=]([^\]]+)\]", re.I)
 IMDB_RE = re.compile(r"\b(tt\d{7,9})\b")
 PART_RE = re.compile(r"(?:^|[\s._-]+)(?:cd|disc|disk|dvd|part|pt)[\s._-]?(\d{1,2})$", re.I)
-PLEX_PART_RE = re.compile(r"\s+-\s+(?:cd|disc|disk|dvd|part|pt)(\d{1,2})$", re.I)
 YEAR_RE = re.compile(r"(?<![0-9])(1[89][0-9]{2}|20[0-9]{2})(?![0-9])")
-PLEX_FOLDER_RE = re.compile(r"^(?P<title>.+?) \((?P<year>\d{4})\)(?P<tags>(?: \{[a-zA-Z]+-[^}]+\})*)$")
-ID_TAG_RE = re.compile(r"\s*\{(?:tmdb|imdb|tvdb)-[^}]*\}", re.I)
-ILLEGAL_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 JUNK_TOKENS = {
     # Auflösung / Qualität
@@ -332,7 +327,7 @@ def parse_mediathek(stem: str, folder: Optional[str] = None) -> Optional[dict]:
     if YEAR_RE.search(stem) and re.search(r"\((?:1[89]|20)\d{2}\)", stem):
         return None  # sieht schon nach "Titel (Jahr)" aus
     # Bindestriche, die keine MediathekView-Trenner sind, vorher entfernen:
-    #  - Plex-Tags wie "{edition-Extended Cut}", "{tmdb-123}" und [Klammer-Zusätze]
+    #  - Tags wie "{edition-Extended Cut}", "{tmdb-123}" und [Klammer-Zusätze]
     #  - reine Release-Tag-Wörter wie "GER-ENG", "DL-AC3"
     stem = re.sub(r"\s*\{[^}]*\}|\s*\[[^\]]*\]", "", stem).strip()
     def _tag_word(w: str) -> bool:
@@ -426,53 +421,6 @@ def is_unclear_title(title: str) -> bool:
     if UNCLEAR_RE.match(t):
         return True
     return False
-
-
-def build_folder_name(title: str, year: Optional[int], edition: Optional[str] = None,
-                      id_tag: Optional[str] = None) -> str:
-    name = sanitize_title(title)
-    if year:
-        name += f" ({int(year)})"
-    if id_tag:
-        name += " {" + id_tag + "}"
-    if edition:
-        name += " {edition-" + sanitize_title(edition).replace("{", "").replace("}", "") + "}"
-    return name
-
-
-def build_file_stem(folder_name: str, part: Optional[int] = None) -> str:
-    return folder_name + (f" - pt{part}" if part else "")
-
-
-def strip_id_tags(name: str) -> str:
-    return ID_TAG_RE.sub("", name).strip()
-
-
-def check_folder_name(name: str) -> list[str]:
-    """Liefert Problem-Codes für einen Filmordnernamen (leer = konform)."""
-    problems = []
-    m = PLEX_FOLDER_RE.match(name)
-    if not m:
-        problems.append("folder_format")
-        return problems
-    title = m.group("title")
-    if any(_is_junk_token(t) for t in title.split(" ")[1:]):
-        problems.append("release_junk")
-    if ILLEGAL_CHARS_RE.search(name.replace("{", "").replace("}", "")) or title != title.strip():
-        problems.append("folder_format")
-    year = int(m.group("year"))
-    if year < 1880 or year > max_year():
-        problems.append("folder_format")
-    return problems
-
-
-def check_file_name(file_name: str, folder_name: str) -> list[str]:
-    """Prüft, ob der Dateiname zum (konformen) Ordnernamen passt."""
-    stem, _ = split_ext(file_name)
-    stem = PLEX_PART_RE.sub("", stem)
-    if stem == folder_name or strip_id_tags(stem) == strip_id_tags(folder_name):
-        return []
-    return ["file_mismatch"]
 
 
 def subtitle_suffix(sub_name: str, video_stem: str) -> str:

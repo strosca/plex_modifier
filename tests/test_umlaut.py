@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from plexmod.naming import normalize_for_compare, similarity, umlaut_variant
-from plexmod.tmdb import Tmdb
+from kodimod.naming import normalize_for_compare, similarity, umlaut_variant
+from kodimod.tmdb import Tmdb
 
 
 class UmlautTests(unittest.TestCase):
@@ -43,7 +43,7 @@ class UmlautTests(unittest.TestCase):
 
 class VariantTests(unittest.TestCase):
     def test_variants(self):
-        from plexmod.naming import query_variants
+        from kodimod.naming import query_variants
         self.assertEqual(query_variants("Leroy und Stitch")[0], "Leroy & Stitch")
         self.assertIn("Fast and Furious 7", query_variants("Fast & Furious 7"))
         self.assertIn("Rocky II", query_variants("Rocky 2"))
@@ -121,7 +121,7 @@ class TypoTests(unittest.TestCase):
 
 class NumberTests(unittest.TestCase):
     def test_compare(self):
-        from plexmod.naming import number_variant
+        from kodimod.naming import number_variant
         self.assertEqual(similarity("Oceans 11", "Ocean's Eleven"), 1.0)
         self.assertEqual(similarity("Zwei Asse trumpfen auf", "2 Asse trumpfen auf"), 1.0)
         self.assertLess(similarity("Oceans 11", "Ocean's 7-11"), 0.95)

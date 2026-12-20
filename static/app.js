@@ -53,12 +53,12 @@ const ISSUE_LABEL = {
   loose_file: "Kein eigener Ordner", shared_folder: "Mehrere Filme im Ordner", folder_format: "Ordnername",
   no_year: "Jahr fehlt", unclear: "Titel unklar", release_junk: "Release-Tags", file_mismatch: "Dateiname",
   sub_mismatch: "Untertitel", duplicate: "Duplikat", nested: "Verschachtelt", junk_files: "Junk-Dateien",
-  versions: "Mehrere Versionen", id_mismatch: "ID passt nicht", mediathek: "MediathekView-Name", episode: "Serienfolge?",
+  versions: "Mehrere Versionen", location: "Falscher Ort", own_folder: "Eigener Ordner", extras_dir: "Extras-Ordner", id_mismatch: "ID passt nicht", mediathek: "MediathekView-Name", episode: "Serienfolge?",
 };
 const ISSUE_SEV = {
   loose_file: "error", shared_folder: "error", folder_format: "error", no_year: "error", unclear: "error",
   release_junk: "warn", file_mismatch: "warn", sub_mismatch: "warn", duplicate: "warn", id_mismatch: "warn",
-  nested: "info", junk_files: "info", versions: "info", mediathek: "warn", episode: "warn",
+  location: "warn", own_folder: "warn", extras_dir: "info", nested: "info", junk_files: "info", versions: "info", mediathek: "warn", episode: "warn",
 };
 const STATUS_RANK = { error: 0, warn: 1, info: 2, ok: 3 };
 const RES_RANK = { "2160p": 5, "1080p": 4, "720p": 3, "576p": 2, SD: 1 };
@@ -170,7 +170,7 @@ function renderStats() {
   $("#stats").innerHTML = `
     <div class="stat"><div class="v">${st.movies ?? "–"}</div><div class="l">Filme</div></div>
     <div class="stat"><div class="v">${fmtSize(st.size)}</div><div class="l">Gesamtgröße</div></div>
-    <div class="stat ok clickable" data-go="library" data-filter="ok"><div class="v">${okPct}%</div><div class="l">Plex-konform</div><div class="bar" style="width:${okPct}%"></div></div>
+    <div class="stat ok clickable" data-go="library" data-filter="ok"><div class="v">${okPct}%</div><div class="l">Kodi-konform</div><div class="bar" style="width:${okPct}%"></div></div>
     <div class="stat err clickable" data-go="problems" data-pf="error"><div class="v">${st.errors ?? 0}</div><div class="l">Fehler</div></div>
     <div class="stat warn clickable" data-go="problems" data-pf="warn"><div class="v">${st.warnings ?? 0}</div><div class="l">Warnungen</div></div>
     <div class="stat clickable" data-go="duplicates"><div class="v">${st.duplicates ?? 0}</div><div class="l">Duplikat-Gruppen</div></div>`;
@@ -339,7 +339,7 @@ function renderProblems(main) {
   </div>`;
 
   if (!fix.length) {
-    html += `<div class="empty-state"><div class="big">✨</div><h3>Alles Plex-konform</h3><p>Keine Benennungsprobleme gefunden.</p></div>`;
+    html += `<div class="empty-state"><div class="big">✨</div><h3>Alles passt für Kodi</h3><p>Keine Benennungsprobleme gefunden.</p></div>`;
   } else {
     html += `<div class="plist">${shown.map(problemRow).join("") || '<div class="empty-state">Nichts in dieser Kategorie.</div>'}</div>`;
   }
@@ -348,12 +348,12 @@ function renderProblems(main) {
     html += `<div class="section-h"><h2>Leere Ordner</h2><span class="count">${S.empty.length}</span><div class="spacer"></div>
       <button class="btn small danger" id="empty-trash">${I.trash} Ausgewählte in Papierkorb</button></div>
       <div class="table-wrap"><table class="af-table ed-table"><tbody>${S.empty.map((e) => `<tr>
-        <td class="cb"><input type="checkbox" class="ecb" value="${e.id}" checked></td>
+        <td class="cb"><input type="checkbox" class="ecb" value="${e.id}" ${e.has_extras ? "" : "checked"}></td>
         <td class="mono">${esc(e.rel)}</td><td class="dim">${e.files} Datei(en)${e.has_extras ? " · Extras-Ordner" : ""}</td><td class="dim">${fmtSize(e.size)}</td></tr>`).join("")}
       </tbody></table></div>`;
   }
   if (info.length) {
-    html += `<div class="section-h"><h2>Hinweise</h2><span class="count">${info.length}</span><span class="muted">Plex kommt damit klar – optional aufräumen.</span></div>
+    html += `<div class="section-h"><h2>Hinweise</h2><span class="count">${info.length}</span><span class="muted">Kodi kommt damit klar – optional aufräumen.</span></div>
       <div class="plist">${info.map(problemRow).join("")}</div>`;
   }
   main.innerHTML = html;
@@ -413,8 +413,8 @@ function disputePicker(s) {
   const file = s.file_minutes ? ` Deine Datei: ${s.file_minutes} min.` : "";
   return `<span class="note warn">Liste und TMDB nennen verschiedene Filme.${file}</span>
     <span class="srcpick">
-      <button class="btn small p-src" data-src="list"><small>Liste${s.list_minutes ? ` · ${s.list_minutes} min` : ""}</small>${esc(s.folder)}</button>
-      <button class="btn small p-src" data-src="tmdb"><small>TMDB ${Math.round(a.confidence * 100)} %${a.tmdb_runtime ? ` · ${a.tmdb_runtime} min` : ""}</small>${esc(a.folder)}</button>
+      <button class="btn small p-src" data-src="list"><small>Liste${s.list_minutes ? ` · ${s.list_minutes} min` : ""}</small>${esc(s.show)}</button>
+      <button class="btn small p-src" data-src="tmdb"><small>TMDB ${Math.round(a.confidence * 100)} %${a.tmdb_runtime ? ` · ${a.tmdb_runtime} min` : ""}</small>${esc(a.show)}</button>
     </span>`;
 }
 
@@ -427,9 +427,9 @@ function problemRow(it) {
       <div class="title"><a href="#" class="p-open" onclick="return false" style="color:inherit;text-decoration:none">${esc(it.title || it.primary)}</a>
         ${it.year ? `<span class="dim">${it.year}</span>` : ""}<div class="tags">${issueTags(it.issues)}</div></div>
       <div class="rename"><span class="from">${esc(cur)}</span>
-        ${s && s.conflict ? `<span class="note warn">„${esc(s.folder)}“ existiert bereits – vermutlich ein Duplikat. <a href="#duplicates">Duplikate prüfen</a></span>`
+        ${s && s.conflict ? `<span class="note warn">„${esc(s.show)}“ existiert bereits – vermutlich ein Duplikat. <a href="#duplicates">Duplikate prüfen</a></span>`
           : s && it.needs_fix && isDisputed(it) ? disputePicker(s)
-          : s ? `<span class="to">${esc(s.folder)}/</span><span class="tags" style="margin-top:4px">${whyTags(s)}</span>`
+          : s ? `<span class="to">${esc(s.show)}</span><span class="tags" style="margin-top:4px">${whyTags(s)}</span>`
           : it.ambiguous ? ambiguousPicker(it)
           : `<span class="note">Kein sicherer Vorschlag – bitte identifizieren.</span>`}</div>
     </div>
@@ -473,7 +473,7 @@ async function pickMatch(id, btn) {
   const a = it.ambiguous[+btn.dataset.i];
   btn.disabled = true;
   try {
-    const r = await api("/api/apply", { id, title: a.title, year: a.year, tmdb_id: a.id, trash_junk: false });
+    const r = await api("/api/apply", { id, title: a.title, year: a.year, tmdb_id: a.id, original_title: a.original_title, trash_junk: false });
     if (r.errors && r.errors.length) toast(r.errors.join(" · "), "err");
     else toast(`Umbenannt in „${a.title} (${a.year})“`, "ok", r.batch ? { label: "Rückgängig", fn: () => undo(r.batch) } : null);
     await loadState();
@@ -486,9 +486,9 @@ async function quickApply(id, btn, useAlt = false) {
   if (!s) return;
   btn.disabled = true;
   try {
-    const r = await api("/api/apply", { id, title: s.title, year: s.year, edition: s.edition, tmdb_id: s.tmdb_id, imdb_id: s.imdb_id, trash_junk: false });
+    const r = await api("/api/apply", { id, title: s.title, year: s.year, edition: s.edition, tmdb_id: s.tmdb_id, imdb_id: s.imdb_id, original_title: s.original_title, trash_junk: false });
     if (r.errors && r.errors.length) toast(r.errors.join(" · "), "err");
-    else toast(`Umbenannt in „${s.folder}“`, "ok", r.batch ? { label: "Rückgängig", fn: () => undo(r.batch) } : null);
+    else toast(`Umbenannt in „${s.show}“`, "ok", r.batch ? { label: "Rückgängig", fn: () => undo(r.batch) } : null);
     await loadState();
   } catch (e) { toast(e.message, "err"); btn.disabled = false; }
 }
@@ -528,7 +528,7 @@ function renderDuplicates(main) {
 
 async function trashItem(id) {
   const it = S.byId[id];
-  if (!confirm(`„${it.title}“ (${it.dir || it.primary}, ${fmtSize(it.size)}) in den Papierkorb verschieben?\n\nDer Papierkorb liegt in der Bibliothek (.plexmod-trash) und wird von Plex ignoriert. Rückgängig machen ist möglich.`)) return;
+  if (!confirm(`„${it.title}“ (${it.dir || it.primary}, ${fmtSize(it.size)}) in den Papierkorb verschieben?\n\nDer Papierkorb liegt in der Bibliothek (.kodimod-trash) und wird von Kodi ausgelassen. Rückgängig machen ist möglich.`)) return;
   try {
     const r = await api("/api/trash-item", { id });
     toast("In den Papierkorb verschoben", "ok", r.batch ? { label: "Rückgängig", fn: () => undo(r.batch) } : null);
@@ -607,7 +607,7 @@ async function renderHistory(main) {
   const tsize = trash.trash.reduce((a, t) => a + t.size, 0);
   const tfiles = trash.trash.reduce((a, t) => a + t.files, 0);
   let html = `<div class="section-h"><h2>Papierkorb</h2><span class="muted">${tfiles} Datei(en) · ${fmtSize(tsize)}</span><div class="spacer"></div>
-    ${S.caps.plex ? `<button class="btn small" id="plex-refresh">Plex aktualisieren</button>` : ""}
+    ${S.caps.kodi ? `<button class="btn small" id="kodi-refresh">Kodi aktualisieren</button>` : ""}
     <button class="btn small danger" id="trash-empty" ${tfiles ? "" : "disabled"}>${I.trash} Endgültig leeren</button></div>`;
   html += `<div class="section-h"><h2>Änderungsverlauf</h2></div>`;
   if (!hist.history.length) html += `<div class="empty-state"><h3>Noch keine Änderungen</h3></div>`;
@@ -629,8 +629,8 @@ async function renderHistory(main) {
     if (v !== "LEEREN") return;
     try { const r = await api("/api/trash/empty", { confirm: "LEEREN" }); toast(`${fmtSize(r.freed)} freigegeben`, "ok"); renderHistory(main); } catch (e) { toast(e.message, "err"); }
   };
-  const pr = $("#plex-refresh", main);
-  if (pr) pr.onclick = plexRefresh;
+  const pr = $("#kodi-refresh", main);
+  if (pr) pr.onclick = kodiRefresh;
 }
 
 function opHTML(o) {
@@ -652,8 +652,8 @@ async function undo(batch) {
   } catch (e) { toast(e.message, "err"); }
 }
 
-async function plexRefresh() {
-  try { const r = await api("/api/plex/refresh", {}); toast(`Plex-Scan gestartet: ${r.sections.join(", ")}`, "ok"); } catch (e) { toast(e.message, "err"); }
+async function kodiRefresh() {
+  try { await api("/api/kodi/refresh", {}); toast("Kodi liest die Bibliothek neu ein", "ok"); } catch (e) { toast(e.message, "err"); }
 }
 
 /* ================================================================== Detail-Drawer */
@@ -717,12 +717,12 @@ async function openDetail(id) {
         <button class="btn ${quick ? "" : "primary"}" id="d-ident">${I.edit} Identifizieren &amp; umbenennen</button>
         <button class="btn danger" id="d-trash">${I.trash}</button>
       </div>
-      ${s && s.conflict ? `<div class="alert warn">${esc(s.conflict)} (${esc(s.folder)})</div>` : ""}
+      ${s && s.conflict ? `<div class="alert warn">${esc(s.conflict)} (${esc(s.show)})</div>` : ""}
       ${s && !s.conflict && d.needs_fix && !quick ? `<div class="d-sec"><h4>Vorschlag</h4>${disputePicker(s)}</div>` : ""}
-      ${quick ? `<div class="d-sec"><h4>Vorschlag</h4><div class="preview-name"><span class="lbl">${s.source === "list" ? `aus der importierten Liste${s.tmdb_state === "ok" ? " · TMDB bestätigt" : ""}` : s.source === "tmdb" ? `TMDB-Treffer · ${Math.round(s.confidence * 100)} % sicher` : "aus dem Namen abgeleitet"}</span>${esc(s.folder)}/</div></div>` : ""}
+      ${quick ? `<div class="d-sec"><h4>Vorschlag</h4><div class="preview-name"><span class="lbl">${s.source === "list" ? `aus der importierten Liste${s.tmdb_state === "ok" ? " · TMDB bestätigt" : ""}` : s.source === "tmdb" ? `TMDB-Treffer · ${Math.round(s.confidence * 100)} % sicher` : "aus dem Namen abgeleitet"}</span>${esc(s.show)}</div></div>` : ""}
       <div class="d-sec"><h4>Status</h4>
         ${d.issues_full.length ? d.issues_full.map((i) => `<div class="issue"><span class="sdot ${i.severity === "info" ? "ok" : i.severity}"></span><div>${esc(i.text)}</div></div>`).join("")
-          : `<div class="issue"><span class="sdot ok"></span><div>Plex-konform benannt.</div></div>`}
+          : `<div class="issue"><span class="sdot ok"></span><div>Passt zum gewählten Format.</div></div>`}
       </div>
       <div class="d-sec"><h4>Dateien</h4><div class="filelist">${files.join("")}</div><div class="dim mono" style="margin-top:6px;font-size:11px;overflow-wrap:anywhere">${esc(d.dir_abs)}</div></div>
       ${tech ? `<div class="d-sec"><h4>Technik</h4>${tech}</div>` : ""}
@@ -779,6 +779,7 @@ async function openIdentify(id) {
     d, sel: m.id && (!list || s.tmdb_id === m.id) ? m : null, results: [],
     title: s.title || p.title || "", year: s.year || p.year || "", edition: s.edition || p.edition || "",
     tmdb_id: s.tmdb_id || (list ? null : m.id || p.tmdb) || null, imdb_id: s.imdb_id || (list ? null : m.imdb_id || p.imdb) || null,
+    original_title: s.original_title || null,
     idTag: (await settingsCache()).folder_id_tag || "none", trashJunk: true, titleVariant: "local",
   };
   const cur = d.dir ? `${d.dir}/${d.primary}` : d.primary;
@@ -804,7 +805,7 @@ async function openIdentify(id) {
       <div>
         <label>Hinweise aus Namen &amp; Datei</label>
         <div class="hints">${hints.map((h, i) => `<button class="hint" data-hint="${i}" title="Als Suche verwenden"><b>${esc(h.label)}</b>${esc(h.title)}${h.year ? ` (${h.year})` : ""}</button>`).join("") || '<span class="dim">keine</span>'}</div>
-        ${isDisputed(d) ? `<div class="alert warn" style="margin-top:10px">Liste und TMDB nennen verschiedene Filme. Liste: <b>${esc(s.folder)}</b>, TMDB: <b>${esc(s.alt.folder)}</b>. Eingetragen ist der Vorschlag aus der Liste.</div>` : ""}
+        ${isDisputed(d) ? `<div class="alert warn" style="margin-top:10px">Liste und TMDB nennen verschiedene Filme. Liste: <b>${esc(s.show)}</b>, TMDB: <b>${esc(s.alt.show)}</b>. Eingetragen ist der Vorschlag aus der Liste.</div>` : ""}
         ${mt ? `<div class="alert info" style="margin-top:10px"><b>MediathekView</b> · Thema: ${esc(mt.thema)}${d.mt_info && d.mt_info.Sender ? ` · ${esc(d.mt_info.Sender)}` : ""}
           ${d.parsed.truncated ? "<br>Der Titel ist evtl. abgeschnitten – die Suche berücksichtigt Präfix-Treffer und die Laufzeit." : ""}
           ${d.mt_info && d.mt_info.Beschreibung ? `<div class="dim" style="margin-top:6px;font-size:12px">${esc(d.mt_info.Beschreibung.slice(0, 300))}…</div>` : ""}</div>` : ""}
@@ -838,7 +839,7 @@ async function openIdentify(id) {
           <div class="full" id="id-variant"></div>
           <div><label>Edition (optional)</label><input id="id-edition" list="editions" value="${esc(ID.edition || "")}" placeholder="z.B. Director's Cut">
             <datalist id="editions">${["Director's Cut", "Extended", "Unrated", "Uncut", "Theatrical", "Final Cut", "Remastered", "IMAX", "Special Edition", "Collector's Edition"].map((e) => `<option value="${e}">`).join("")}</datalist></div>
-          <div><label>ID im Namen</label><select id="id-tag"><option value="none">keine</option><option value="tmdb">TMDB</option><option value="imdb">IMDb</option></select></div>
+          <div ${S.caps.id_in_name ? "" : "hidden"}><label>ID im Namen</label><select id="id-tag"><option value="none">keine</option><option value="tmdb">TMDB</option><option value="imdb">IMDb</option></select></div>
           ${d.junk.length ? `<div class="full"><label style="display:flex;gap:8px;align-items:center;color:var(--text);font-weight:500"><input type="checkbox" id="id-junk" checked> ${d.junk.length} Junk-Datei(en) in den Papierkorb (${esc(d.junk.slice(0, 3).join(", "))}${d.junk.length > 3 ? " …" : ""})</label></div>` : ""}
         </div>
         <div id="id-preview" style="margin-top:16px"></div>
@@ -927,6 +928,7 @@ async function selectResult(r) {
   } catch (_) { }
   const st = await settingsCache();
   ID.titleVariant = st.title_language === "original" ? "original" : "local";
+  ID.original_title = ID.sel.original_title || null;
   ID.tmdb_id = r.id; ID.imdb_id = ID.sel.imdb_id || null;
   $("#id-title").value = ID.titleVariant === "original" ? (ID.sel.original_title || ID.sel.title) : ID.sel.title;
   if (ID.sel.year) $("#id-year").value = ID.sel.year;
@@ -952,7 +954,7 @@ function renderVariant() {
 function formBody() {
   return {
     id: ID.d.id, title: $("#id-title").value, year: $("#id-year").value, edition: $("#id-edition").value,
-    tmdb_id: ID.tmdb_id, imdb_id: ID.imdb_id, id_tag: $("#id-tag").value,
+    tmdb_id: ID.tmdb_id, imdb_id: ID.imdb_id, original_title: ID.original_title, id_tag: $("#id-tag").value,
     trash_junk: $("#id-junk") ? $("#id-junk").checked : false,
   };
 }
@@ -966,13 +968,13 @@ const syncForm = debounce(async () => {
   if (mo) mo.disabled = !ID.tmdb_id;
   const body = formBody();
   if (!body.title.trim() || !body.year) {
-    box.innerHTML = `<div class="alert warn">Titel und Erscheinungsjahr angeben – Plex braucht beides zur sicheren Zuordnung.</div>`;
+    box.innerHTML = `<div class="alert warn">Titel und Erscheinungsjahr angeben – Kodi braucht beides zur sicheren Zuordnung.</div>`;
     apply.disabled = true; return;
   }
   try {
     const plan = await api("/api/plan", body);
     ID.plan = plan;
-    box.innerHTML = `<div class="preview-name"><span class="lbl">Neuer Plex-Name</span>${esc(plan.folder)}/</div>
+    box.innerHTML = `<div class="preview-name"><span class="lbl">Neuer Name</span>${esc(plan.name)}${esc((ID.d.primary.match(/\.[^.]+$/) || [""])[0])}</div>
       ${plan.noop ? `<div class="alert info">Bereits korrekt benannt – keine Änderungen nötig.</div>` :
         `<div class="plan">${plan.ops.map(opHTML).join("")}</div>`}
       ${plan.warnings.map((w) => `<div class="alert warn">${esc(w)}</div>`).join("")}`;
@@ -1038,7 +1040,7 @@ async function applyIdentify() {
   btn.innerHTML = "Wird umbenannt …";
   try {
     const r = await api("/api/apply", formBody());
-    const folder = ID.plan && ID.plan.folder;
+    const folder = ID.plan && ID.plan.name.split("/").pop();
     closeModal();
     if (r.errors && r.errors.length) toast(r.errors.join(" · "), "err");
     else toast(`Umbenannt in „${folder}“`, "ok", r.batch ? { label: "Rückgängig", fn: () => undo(r.batch) } : null);
@@ -1079,7 +1081,7 @@ async function openAutofix(restore = null) {
       <div class="table-wrap"><table class="af-table"><tbody>${props.map((p) => `<tr>
         <td class="cb">${p.status === "ready" || p.status === "check" ? `<input type="checkbox" class="afcb" value="${p.id}" ${wasChecked(p) ? "checked" : ""}>` : ""}</td>
         <td style="width:90px"><span class="tag ${stLabel[p.status][0]}">${stLabel[p.status][1]}</span></td>
-        <td><div class="rename" style="margin:0"><span class="from">${esc(p.from)}</span>${p.to ? `<span class="to">${esc(p.to)}/</span>` : ""}</div>
+        <td><div class="rename" style="margin:0"><span class="from">${esc(p.from)}</span>${p.to ? `<span class="to">${esc(p.to)}</span>` : ""}</div>
           ${p.reason ? `<div class="dim" style="font-size:12px;margin-top:3px">${esc(p.reason)}</div>` : ""}
           ${p.suggestion ? `<div class="tags" style="margin-top:4px">${whyTags(p.suggestion)}</div>` : ""}</td>
         <td style="width:110px;text-align:right"><button class="btn small ghost" data-edit="${p.id}">${I.edit} Anpassen</button></td></tr>`).join("")}</tbody></table></div>`}
@@ -1118,6 +1120,62 @@ async function openAutofix(restore = null) {
   };
 }
 
+/* ---------------- Ablageformat mit Vorschau */
+function layoutValues() {
+  return { layout: $("input[name=lay]:checked").value, layout_custom: $("#s-layout_custom").value.trim() };
+}
+
+function setupLayout(d) {
+  const s = d.settings, cur = [...d.layouts.map((l) => l.key), "custom"].includes(s.layout) ? s.layout : "standard";
+  const opt = (key, label, desc) => `<label class="layopt"><input type="radio" name="lay" value="${key}" ${cur === key ? "checked" : ""}><span><b>${esc(label)}</b><small>${esc(desc)}</small></span></label>`;
+  $("#s-layout").innerHTML = `<label>Ablageformat</label>
+    <div class="laybox">
+      ${d.layouts.map((l) => opt(l.key, l.label, l.desc)).join("")}${opt("custom", "Eigenes Format", "Ordner und Dateinamen selbst zusammensetzen.")}
+      <div id="lay-custom">
+        <input id="s-layout_custom" class="mono" value="${esc(s.layout_custom || d.layouts[0].format)}" spellcheck="false" autocapitalize="off" autocorrect="off" aria-label="Eigenes Format">
+        <div class="hints">${Object.entries(d.layout_fields).map(([k, t]) => `<button class="hint" data-ph="${k}" title="${esc(t)}">{${k}}</button>`).join("")}</div>
+        <div class="help"><b>/</b> trennt Ordner, das letzte Stück ist der Dateiname ohne Endung. Was in <b>&lt; &gt;</b> steht, fällt weg, wenn der Film die Angabe nicht hat, z.B. <code>&lt; - {edition}&gt;</code>.</div>
+      </div>
+      <div id="lay-preview"></div>
+    </div>`;
+  const inp = $("#s-layout_custom");
+  let run = 0;
+  const preview = debounce(async () => {
+    const box = $("#lay-preview"); if (!box) return;
+    const v = layoutValues(), my = ++run;
+    let r;
+    try { r = await api("/api/layout/preview", { layout: v.layout, custom: v.layout_custom, id_tag: $("#s-folder_id_tag").value }); } catch (e) { r = { ok: false, error: e.message }; }
+    if (my !== run || !$("#lay-preview")) return;   // es wurde schon weitergetippt
+    if (!r.ok) { box.innerHTML = `<div class="alert err">${esc(r.error)}</div>`; return; }
+    $("#s-idbox").hidden = !r.has_id;
+    const change = r.movies - r.fit;
+    box.innerHTML = `<div class="preview-name laytree"><span class="lbl">So sieht es aus</span>${layoutTree(r.samples)}</div>
+      ${r.mine.length ? `<div class="laymine"><span class="lbl">Aus deiner Bibliothek</span>${r.mine.map((m) => `<div class="rename"><span class="from">${esc(m.from)}</span><span class="to">${esc(m.to)}</span></div>`).join("")}</div>` : ""}
+      <div class="help">${r.movies ? `${change ? `<b>${change} von ${r.movies}</b> Filmen passen noch nicht zu diesem Format.` : "Alle Filme passen schon zu diesem Format."} Beim Speichern wird nichts umbenannt, sie erscheinen unter „Probleme“.<br>` : ""}
+        In Kodi bei der Filmquelle die Option „Movies are in separate folders that match the movie title“ <b>${r.own_folder ? "einschalten" : "ausschalten"}</b>.</div>`;
+  }, 200);
+  const upd = () => { $("#lay-custom").hidden = layoutValues().layout !== "custom"; preview(); };
+  $$("input[name=lay]").forEach((x) => x.onchange = upd);
+  inp.oninput = preview;
+  $("#s-folder_id_tag").onchange = preview;
+  $$("[data-ph]").forEach((b) => b.onclick = () => {
+    const opt = ["edition", "id", "aufloesung"].includes(b.dataset.ph);   // hat nicht jeder Film
+    const t = opt ? `<${b.dataset.ph === "edition" ? " - " : " "}{${b.dataset.ph}}>` : `{${b.dataset.ph}}`;
+    inp.setRangeText(t, inp.selectionStart, inp.selectionEnd, "end"); inp.focus(); preview();
+  });
+  upd();
+}
+
+/* Pfade als eingerückten Baum zeichnen, gleiche Ordner nur einmal */
+function layoutTree(paths) {
+  const seen = new Set(), out = [];
+  paths.forEach((p) => p.split("/").forEach((seg, i, all) => {
+    const key = all.slice(0, i + 1).join("/"); if (seen.has(key)) return; seen.add(key);
+    out.push(`<div style="padding-left:${i * 16}px">${i < all.length - 1 ? "📁" : seg.endsWith(".srt") ? "💬" : "🎬"} ${esc(seg)}</div>`);
+  }));
+  return out.join("");
+}
+
 /* ---------------- Einstellungen */
 async function openSettings() {
   closeDrawer();
@@ -1128,15 +1186,16 @@ async function openSettings() {
   openModal(`
     <div class="m-head"><h3>Einstellungen</h3><div class="spacer"></div><button class="btn icon ghost" data-close>${I.close}</button></div>
     <div class="m-body">
-      <div class="tags" style="margin-bottom:18px">${yes(c.ffprobe, "ffprobe")}${yes(c.ffmpeg, "ffmpeg")}${yes(c.tmdb, "TMDB")}${yes(c.plex, "Plex")}<span class="tag">v${esc(c.version)}</span></div>
+      <div class="tags" style="margin-bottom:18px">${yes(c.ffprobe, "ffprobe")}${yes(c.ffmpeg, "ffmpeg")}${yes(c.tmdb, "TMDB")}${yes(c.kodi, "Kodi")}<span class="tag">v${esc(c.version)}</span></div>
       <div style="display:flex;gap:12px;align-items:center;margin:-6px 0 20px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel)">
         <div style="flex:1;font-size:12.5px" class="muted">Nach einem Update: alle Filme mit der aktuellen Logik neu bewerten (TMDB-Zuordnungen &amp; Cache verwerfen, Mediainfos bleiben).</div>
         <button class="btn small" id="s-full">${I.undo} Alles neu abgleichen</button></div>
+      <div id="s-layout"></div>
       <div id="s-renames"></div>
       <div class="settings-grid">
-        <div class="full"><label>Plex-Hauptordner</label><input id="s-plex_root" value="${esc(s.plex_root)}">
+        <div class="full"><label>Hauptordner mit deinen Filmen</label><input id="s-media_root" value="${esc(s.media_root)}">
           <div class="help">Erkannte Film-Bibliotheken: ${d.detected_libraries.map((l) => `<code>${esc(l)}</code>`).join(", ") || "<b>keine</b>"}<br>Unterordner mit „Film/Movie/Kino“ im Namen werden automatisch erkannt, Serien/Musik übersprungen.</div></div>
-        <div class="full"><label>Film-Bibliotheken manuell (eine pro Zeile, optional)</label><textarea id="s-libraries" rows="2" placeholder="/Plex/Filme">${esc((s.libraries || []).join("\n"))}</textarea></div>
+        <div class="full"><label>Film-Bibliotheken manuell (eine pro Zeile, optional)</label><textarea id="s-libraries" rows="2" placeholder="/Medien/Filme">${esc((s.libraries || []).join("\n"))}</textarea></div>
         <div class="full"><label>TMDB API-Key oder Read-Access-Token</label><input id="s-tmdb_api_key" type="password" value="${esc(s.tmdb_api_key)}" placeholder="kostenlos auf themoviedb.org">
           <div class="help">Für Online-Suche, Poster, Duplikat-Erkennung über verschiedene Schreibweisen. <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Key beantragen</a></div></div>
         <div class="full"><label>OMDb API-Key (für IMDb- und Rotten-Tomatoes-Bewertungen)</label><input id="s-omdb_api_key" type="password" value="${esc(s.omdb_api_key || "")}" placeholder="optional · kostenlos auf omdbapi.com">
@@ -1147,13 +1206,17 @@ async function openSettings() {
           <option value="local" ${s.title_language === "local" ? "selected" : ""}>TMDB-Titel (Sprache oben)</option>
           <option value="original" ${s.title_language === "original" ? "selected" : ""}>Originaltitel</option>
           <option value="parsed" ${s.title_language === "parsed" ? "selected" : ""}>Wie im Dateinamen</option></select></div>
-        <div><label>ID im Ordnernamen</label><select id="s-folder_id_tag">
+        <div id="s-idbox"><label>ID im Namen</label><select id="s-folder_id_tag">
           <option value="none" ${s.folder_id_tag === "none" ? "selected" : ""}>keine</option>
-          <option value="tmdb" ${s.folder_id_tag === "tmdb" ? "selected" : ""}>{tmdb-…} (empfohlen von Plex)</option>
-          <option value="imdb" ${s.folder_id_tag === "imdb" ? "selected" : ""}>{imdb-…}</option></select></div>
+          <option value="tmdb" ${s.folder_id_tag === "tmdb" ? "selected" : ""}>{tmdb=…} (ab Kodi 21)</option>
+          <option value="imdb" ${s.folder_id_tag === "imdb" ? "selected" : ""}>{imdb=…} (ab Kodi 21)</option></select><div class="help">Damit findet Kodi auch bei gleichnamigen Filmen sicher den richtigen.</div></div>
         <div><label>ffprobe/ffmpeg nutzen</label><select id="s-use_ffprobe"><option value="1" ${s.use_ffprobe ? "selected" : ""}>ja</option><option value="0" ${s.use_ffprobe ? "" : "selected"}>nein</option></select><div class="help">Änderung wirkt nach Neustart.</div></div>
-        <div><label>Plex-Server-URL (optional)</label><input id="s-plex_url" value="${esc(s.plex_url)}" placeholder="http://127.0.0.1:32400"></div>
-        <div><label>Plex-Token</label><input id="s-plex_token" type="password" value="${esc(s.plex_token)}"><div class="help">Nach Änderungen wird Plex automatisch neu gescannt.</div></div>
+        <div class="full"><label>Kodi-Adresse (optional)</label><div class="searchrow kodirow"><input id="s-kodi_url" value="${esc(s.kodi_url)}" placeholder="http://192.168.1.20:8080" inputmode="url" autocapitalize="off"><button class="btn" id="s-kodi-check">Testen</button></div>
+          <div class="help" id="s-kodi-state">Nach Umbenennungen liest Kodi dann von selbst neu ein. Dafür muss Kodi laufen und unter Einstellungen → Dienste → Steuerung die Steuerung über HTTP erlaubt sein.</div></div>
+        <div><label>Kodi-Benutzer</label><input id="s-kodi_user" value="${esc(s.kodi_user)}" autocomplete="off" autocapitalize="off" placeholder="kodi"></div>
+        <div><label>Kodi-Passwort</label><input id="s-kodi_password" type="password" value="${esc(s.kodi_password)}" autocomplete="new-password"></div>
+        <div class="full"><label>Alte Einträge in Kodi</label><select id="s-kodi_clean"><option value="" ${s.kodi_clean ? "" : "selected"}>behalten, nur neu einlesen</option><option value="1" ${s.kodi_clean ? "selected" : ""}>vorher Bibliothek bereinigen</option></select>
+          <div class="help">Für Kodi ist ein umbenannter Film ein neuer Film: „Gesehen“-Status und Fortsetzungspunkt gehen dabei verloren. Bereinigen entfernt die Einträge zu Pfaden, die es nicht mehr gibt. Dabei müssen alle Laufwerke verbunden sein.</div></div>
         <div><label>Login-Benutzer (optional)</label><input id="s-auth_user" value="${esc(s.auth_user)}" autocomplete="off"></div>
         <div><label>Login-Passwort</label><input id="s-auth_password" type="password" value="${esc(s.auth_password)}" autocomplete="new-password"></div>
         <div><label>Port</label><input id="s-port" value="${esc(s.port)}"><div class="help">Wirkt nach Neustart; belegt → nächster freier.</div></div>
@@ -1162,6 +1225,16 @@ async function openSettings() {
     </div>
     <div class="m-foot"><div class="spacer"></div><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="s-save">Speichern</button></div>`, true);
   renderRenames();
+  setupLayout(d);
+  $("#s-kodi-check").onclick = async () => {
+    const b = $("#s-kodi-check"), st = $("#s-kodi-state");
+    b.disabled = true; st.textContent = "Verbinde …";
+    try {
+      const r = await api("/api/kodi/check", { url: $("#s-kodi_url").value, user: $("#s-kodi_user").value, password: $("#s-kodi_password").value });
+      st.innerHTML = r.ok ? `<span class="good">✓ Verbunden mit ${esc(r.version)}</span>` : `<span class="bad">✗ ${esc(r.error)}</span>`;
+    } catch (e) { st.innerHTML = `<span class="bad">✗ ${esc(e.message)}</span>`; }
+    b.disabled = false;
+  };
   const omdbState = (r, msg) => {
     const el = $("#s-omdb-state"); if (!el) return;
     let txt, cls;
@@ -1188,9 +1261,11 @@ async function openSettings() {
     } catch (e) { toast(e.message, "err"); }
   };
   $("#s-save").onclick = async () => {
-    const keys = ["plex_root", "libraries", "tmdb_api_key", "omdb_api_key", "tmdb_language", "title_language", "folder_id_tag", "plex_url", "plex_token", "auth_user", "auth_password", "port"];
+    const keys = ["media_root", "libraries", "tmdb_api_key", "omdb_api_key", "tmdb_language", "title_language", "folder_id_tag", "kodi_url", "kodi_user", "kodi_password", "auth_user", "auth_password", "port"];
     const out = {};
     keys.forEach((k) => out[k] = $("#s-" + k).value);
+    Object.assign(out, layoutValues());
+    out.kodi_clean = $("#s-kodi_clean").value === "1";
     out.use_ffprobe = $("#s-use_ffprobe").value === "1";
     try {
       const prevOmdb = (_settingsCache || s).omdb_api_key;

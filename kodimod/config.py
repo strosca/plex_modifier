@@ -8,29 +8,33 @@ import threading
 from pathlib import Path
 
 DEFAULTS = {
-    "plex_root": "/Plex",
-    "libraries": [],            # leer = automatisch unter plex_root erkennen
+    "media_root": "/Medien",
+    "libraries": [],            # leer = automatisch unter media_root erkennen
+    "layout": "standard",       # Ablageformat, siehe layout.PRESETS, oder "custom"
+    "layout_custom": "",        # Vorlage für "custom"
     "bind": "0.0.0.0",
-    "port": 8787,               # belegt -> nächster freier Port
+    "port": 8788,               # (Plex Modifier: 8787) belegt -> nächster freier Port
     "tmdb_api_key": "",         # v3-API-Key oder v4-Read-Access-Token
     "tmdb_language": "de-DE",
     "omdb_api_key": "",         # für IMDb- und Rotten-Tomatoes-Bewertungen (omdbapi.com)
     "title_language": "local",  # "local" (z.B. deutscher Titel) oder "original"
     "folder_id_tag": "none",    # "none" | "tmdb" | "imdb"
     "use_ffprobe": True,
-    "plex_url": "",             # z.B. http://127.0.0.1:32400
-    "plex_token": "",
+    "kodi_url": "",             # z.B. http://192.168.1.20:8080
+    "kodi_user": "",
+    "kodi_password": "",
+    "kodi_clean": False,        # Einträge zu alten Pfaden entfernen (Kodi „Bibliothek bereinigen“)
     "auth_user": "",
     "auth_password": "",
-    "trash_dir_name": ".plexmod-trash",
+    "trash_dir_name": ".kodimod-trash",
 }
 
-SECRET_KEYS = {"tmdb_api_key", "omdb_api_key", "plex_token", "auth_password"}
+SECRET_KEYS = {"tmdb_api_key", "omdb_api_key", "kodi_password", "auth_password"}
 
 MOVIE_DIR_RE = re.compile(r"(movie|film|kino|cinema)", re.I)
 NON_MOVIE_DIR_RE = re.compile(
     r"(^tv|tv[\s_-]?show|serie|shows|music|musik|audio|hörbuch|hoerbuch|podcast|photo|foto|"
-    r"bilder|pictures|anime[\s_-]?serie|doku[\s_-]?serie|\.plexmod-trash|lost\+found|^\.)",
+    r"bilder|pictures|anime[\s_-]?serie|doku[\s_-]?serie|\.(?:kodi|plex)mod-trash|lost\+found|^\.)",
     re.I,
 )
 
@@ -42,31 +46,31 @@ def normalize_path(p: str) -> str:
         return p
     p = os.path.expanduser(p)
     if os.name == "posix" and not p.startswith("/"):
-        p = "/" + p  # "mnt/medien/Plex" -> "/mnt/medien/Plex"
+        p = "/" + p  # "mnt/medien/Filme" -> "/mnt/medien/Filme"
     if len(p) > 1:
         p = p.rstrip("/\\") or p
     return p
 
 
 def _default_data_dir() -> Path:
-    env = os.environ.get("PLEXMOD_DATA")
+    env = os.environ.get("KODIMOD_DATA")
     if env:
         return Path(env)
-    sysdir = Path("/var/lib/plex-modifier")
+    sysdir = Path("/var/lib/kodi-modifier")
     try:
         sysdir.mkdir(parents=True, exist_ok=True)
         if os.access(sysdir, os.W_OK):
             return sysdir
     except OSError:
         pass
-    return Path.home() / ".local" / "share" / "plex-modifier"
+    return Path.home() / ".local" / "share" / "kodi-modifier"
 
 
 class Config:
     def __init__(self) -> None:
         self.data_dir = _default_data_dir()
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.path = Path(os.environ.get("PLEXMOD_CONFIG", str(self.data_dir / "config.json")))
+        self.path = Path(os.environ.get("KODIMOD_CONFIG", str(self.data_dir / "config.json")))
         self._lock = threading.Lock()
         self.values = dict(DEFAULTS)
         if self.path.exists():
@@ -75,9 +79,9 @@ class Config:
             except (OSError, ValueError) as exc:
                 print(f"[config] Konnte {self.path} nicht lesen: {exc}")
         env_map = {
-            "PLEXMOD_ROOT": "plex_root", "PLEXMOD_PORT": "port", "PLEXMOD_BIND": "bind",
+            "KODIMOD_ROOT": "media_root", "KODIMOD_PORT": "port", "KODIMOD_BIND": "bind",
             "TMDB_API_KEY": "tmdb_api_key", "OMDB_API_KEY": "omdb_api_key",
-            "PLEX_URL": "plex_url", "PLEX_TOKEN": "plex_token",
+            "KODI_URL": "kodi_url", "KODI_USER": "kodi_user", "KODI_PASSWORD": "kodi_password",
         }
         for env, key in env_map.items():
             if os.environ.get(env):
@@ -87,7 +91,7 @@ class Config:
             self.save()
 
     def _normalize(self) -> None:
-        self.values["plex_root"] = normalize_path(self.values.get("plex_root")) or DEFAULTS["plex_root"]
+        self.values["media_root"] = normalize_path(self.values.get("media_root")) or DEFAULTS["media_root"]
         self.values["libraries"] = [normalize_path(p) for p in (self.values.get("libraries") or []) if str(p).strip()]
 
     def __getitem__(self, key):
@@ -137,7 +141,7 @@ class Config:
         libs = [Path(p) for p in self.values.get("libraries") or [] if p]
         if libs:
             return [p for p in libs if p.is_dir()]
-        root = Path(self["plex_root"])
+        root = Path(self["media_root"])
         if not root.is_dir():
             return []
         subdirs = []
@@ -151,10 +155,10 @@ class Config:
         return [root]
 
     def excluded_top_dirs(self, lib_root: Path) -> set[str]:
-        """Bei Auto-Erkennung mit plex_root als Bibliothek: Serien/Musik-Ordner überspringen."""
+        """Bei Auto-Erkennung mit media_root als Bibliothek: Serien/Musik-Ordner überspringen."""
         if self.values.get("libraries"):
             return {self["trash_dir_name"]}
-        if lib_root == Path(self["plex_root"]):
+        if lib_root == Path(self["media_root"]):
             try:
                 return {d.name for d in lib_root.iterdir()
                         if d.is_dir() and NON_MOVIE_DIR_RE.search(d.name)} | {self["trash_dir_name"]}

@@ -17,12 +17,12 @@ from typing import Optional
 
 from . import naming as N
 
-FORMAT = "plex-modifier-renames"
+FORMAT = "plex-modifier-renames"   # absichtlich gleich: Listen sind mit dem Plex Modifier austauschbar
 MAX_ENTRIES = 50_000
 SAME_FILE_SECONDS = 5      # neu kodiert bleibt die Laufzeit praktisch gleich
 OTHER_FILE_SECONDS = 120   # ab hier ist es vermutlich ein anderer Film oder Schnitt
 
-# "Titel (Jahr) {tmdb-1} {edition-X}" – so benennt der Modifier seine Zielordner
+# "Titel (Jahr) {tmdb=1} {edition-X}" – Rückfalllösung für Einträge ohne gespeicherten Titel
 CLEAN_RE = re.compile(r"^(?P<title>.+?) \((?P<year>\d{4})\)(?P<tags>(?: \{[^}]*\})*)$")
 SIDECAR_EXT = set(N.SUB_EXT) | set(N.IMAGE_EXT) | {".nfo", ".txt"}
 GENERIC_RE = re.compile(
@@ -60,12 +60,13 @@ def parse_clean(folder: str) -> Optional[dict]:
 
 # ---------------------------------------------------------------------- Export
 def from_journal(journal: list) -> dict[str, dict]:
-    """Verlauf nachspielen: heutiger Ordner -> ursprünglicher Ordner- und Dateiname.
+    """Verlauf nachspielen: heutiges Ziel (Filmordner bzw. Datei ohne Endung) -> ursprüngliche Namen.
 
     Mehrfach umbenannte Filme zählen einmal (erster alter Name -> letzter neuer Name),
     Rückgängiggemachtes zählt nicht.
     """
     films: dict[str, dict] = {}
+    by_file: dict[str, str] = {}   # heutiger Dateipfad -> Schlüssel in films
     for batch in journal:
         if batch.get("undone"):
             continue
@@ -76,24 +77,38 @@ def from_journal(journal: list) -> dict[str, dict]:
             ext = N.split_ext(os.path.basename(dst))[1]
             if ext in SIDECAR_EXT:
                 continue
+            info = op.get("film") or {}
             if ext not in N.VIDEO_EXT:  # Ordner verschoben
-                f = films.pop(src, None) or {"folder": os.path.basename(src), "files": {}}
+                f = films.pop(src, None) or {"folder": os.path.basename(src), "files": {}, "info": None}
                 f["files"] = {os.path.join(dst, os.path.basename(p)): o for p, o in f["files"].items()}
+                f["info"] = info or None
                 films[dst] = f
+                by_file.update({p: dst for p in f["files"]})
                 continue
-            sdir, ddir = os.path.dirname(src), os.path.dirname(dst)
-            old = films.get(sdir)
+            key = info.get("key") or os.path.dirname(dst)
+            old_key = by_file.pop(src, None)
+            old = films.get(old_key) if old_key else None
             orig = (old["files"].pop(src, None) if old else None) or os.path.basename(src)
-            films.setdefault(ddir, {"folder": None, "files": {}})["files"][dst] = orig
+            new = films.setdefault(key, {"folder": None, "files": {}, "info": None})
+            if old and old is not new:
+                new["folder"] = new["folder"] or old["folder"]
+                if not old["files"]:
+                    films.pop(old_key)
+            new["files"][dst] = orig
+            new["info"] = info or None
+            by_file[dst] = key
     return films
 
 
 def build_export(journal: list, items: list, sure_match) -> dict:
     """rename.json erzeugen. items/sure_match liefern TMDB-ID und Laufzeit, soweit bekannt."""
-    by_dir = {i["dir_abs"]: i for i in items if i.get("owns_folder")}
+    by_dir = {i["dir_abs"] if i.get("owns_folder") else os.path.join(i["dir_abs"], N.split_ext(i["primary"])[0]): i
+              for i in items}
     entries = []
     for path, film in from_journal(journal).items():
-        clean = parse_clean(os.path.basename(path))
+        info = film["info"]
+        clean = {k: info.get(k) for k in ("title", "year", "edition", "tmdb_id")} if info \
+            else parse_clean(os.path.basename(path))
         if not clean:
             continue
         new_folder = os.path.basename(path)
@@ -175,9 +190,9 @@ class RenameList:
     def load(self, data, name: str) -> int:
         """Importieren. Rückgabe: Anzahl unbrauchbarer Einträge."""
         if not isinstance(data, dict) or data.get("format") != FORMAT or not isinstance(data.get("entries"), list):
-            raise RenameListError("Das ist keine rename.json aus dem Plex Modifier.")
+            raise RenameListError("Das ist keine rename.json aus dem Plex oder Kodi Modifier.")
         if data.get("version") != 1:
-            raise RenameListError("Die Datei stammt aus einer neueren Version – bitte den Plex Modifier aktualisieren.")
+            raise RenameListError("Die Datei stammt aus einer neueren Version – bitte den Kodi Modifier aktualisieren.")
         if len(data["entries"]) > MAX_ENTRIES:
             raise RenameListError("Die Liste ist zu groß.")
         entries = [c for c in map(clean_entry, data["entries"]) if c]

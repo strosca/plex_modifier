@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
-# Plex Modifier – Installation als systemd-Dienst (Debian/Ubuntu)
+# Kodi Modifier – Installation als systemd-Dienst (Debian/Ubuntu)
 #
-#   sudo ./install.sh                      # Standard: /Plex, Port 8787 (oder nächster freier)
-#   sudo ./install.sh --root /srv/Plex --port 9000 --user jakob
+#   sudo ./install.sh                      # Standard: /Medien, Port 8788 (oder nächster freier)
+#   sudo ./install.sh --root /srv/Medien --port 9000 --user kodi
 #   sudo ./install.sh --no-ffmpeg          # ohne ffmpeg (keine Mediainfos/Standbilder)
 #
 # Erneut ausführen = Update (Konfiguration bleibt erhalten).
 set -euo pipefail
 
-INSTALL_DIR=/opt/plex-modifier
-DATA_DIR=/var/lib/plex-modifier
-SERVICE=plex-modifier
-PLEX_ROOT=/Plex
-PORT=8787
+INSTALL_DIR=/opt/kodi-modifier
+DATA_DIR=/var/lib/kodi-modifier
+SERVICE=kodi-modifier
+MEDIA_ROOT=/Medien
+PORT=8788
 RUN_USER=""
+ROOT_GIVEN=no
 WITH_FFMPEG=auto
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --root) PLEX_ROOT="$2"; shift 2 ;;
+    --root) MEDIA_ROOT="$2"; ROOT_GIVEN=yes; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
     --user) RUN_USER="$2"; shift 2 ;;
     --no-ffmpeg) WITH_FFMPEG=no; shift ;;
@@ -38,7 +39,7 @@ if [[ $(id -u) -ne 0 ]]; then
 fi
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-[[ -d "$SRC_DIR/plexmod" && -d "$SRC_DIR/static" ]] || { echo "plexmod/ bzw. static/ nicht gefunden – im Projektordner ausführen." >&2; exit 1; }
+[[ -d "$SRC_DIR/kodimod" && -d "$SRC_DIR/static" ]] || { echo "kodimod/ bzw. static/ nicht gefunden – im Projektordner ausführen." >&2; exit 1; }
 
 # --- Python -------------------------------------------------------------------
 if ! command -v python3 >/dev/null 2>&1; then
@@ -63,25 +64,31 @@ else
   c_warn "ffmpeg nicht installiert – optional: sudo apt install ffmpeg"
 fi
 
+# --- Filmordner ---------------------------------------------------------------
+if [[ "$ROOT_GIVEN" == no && ! -f "$DATA_DIR/config.json" && -t 0 ]]; then
+  read -r -p "In welchem Ordner liegen deine Filme? [$MEDIA_ROOT] " ans
+  MEDIA_ROOT="${ans:-$MEDIA_ROOT}"
+fi
+
 # --- Benutzer -----------------------------------------------------------------
-if [[ ! -d "$PLEX_ROOT" ]]; then
-  c_warn "$PLEX_ROOT existiert (noch) nicht – Pfad später in den Einstellungen anpassen."
+if [[ ! -d "$MEDIA_ROOT" ]]; then
+  c_warn "$MEDIA_ROOT existiert (noch) nicht – Pfad später in den Einstellungen anpassen."
 fi
 if [[ -z "$RUN_USER" ]]; then
-  if [[ -d "$PLEX_ROOT" ]]; then RUN_USER="$(stat -c %U "$PLEX_ROOT")"; else RUN_USER=root; fi
+  if [[ -d "$MEDIA_ROOT" ]]; then RUN_USER="$(stat -c %U "$MEDIA_ROOT")"; else RUN_USER=root; fi
 fi
 id "$RUN_USER" >/dev/null 2>&1 || { echo "Benutzer $RUN_USER existiert nicht." >&2; exit 1; }
 RUN_GROUP="$(id -gn "$RUN_USER")"
 if [[ "$RUN_USER" == "root" ]]; then
-  c_warn "Dienst läuft als root (Besitzer von $PLEX_ROOT). Alternativ: --user <name>"
+  c_warn "Dienst läuft als root (Besitzer von $MEDIA_ROOT). Alternativ: --user <name>"
 fi
 c_ok "Dienst-Benutzer: $RUN_USER:$RUN_GROUP"
 
 # --- Dateien ------------------------------------------------------------------
 systemctl stop "$SERVICE" 2>/dev/null || true
 mkdir -p "$INSTALL_DIR" "$DATA_DIR"
-rm -rf "$INSTALL_DIR/plexmod" "$INSTALL_DIR/static"
-cp -r "$SRC_DIR/plexmod" "$SRC_DIR/static" "$INSTALL_DIR/"
+rm -rf "$INSTALL_DIR/kodimod" "$INSTALL_DIR/static"
+cp -r "$SRC_DIR/kodimod" "$SRC_DIR/static" "$INSTALL_DIR/"
 find "$INSTALL_DIR" -name '__pycache__' -type d -prune -exec rm -rf {} +
 chown -R root:root "$INSTALL_DIR"
 chmod -R a+rX "$INSTALL_DIR"
@@ -90,11 +97,11 @@ chmod 750 "$DATA_DIR"
 c_ok "Programm nach $INSTALL_DIR kopiert"
 
 if [[ ! -f "$DATA_DIR/config.json" ]]; then
-  python3 - "$DATA_DIR/config.json" "$PLEX_ROOT" "$PORT" <<'PY'
+  python3 - "$DATA_DIR/config.json" "$MEDIA_ROOT" "$PORT" <<'PY'
 import json, sys
 path, root, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
 with open(path, "w", encoding="utf-8") as f:
-    json.dump({"plex_root": root, "port": port}, f, indent=2)
+    json.dump({"media_root": root, "port": port}, f, indent=2)
 PY
   chown "$RUN_USER:$RUN_GROUP" "$DATA_DIR/config.json"
   chmod 600 "$DATA_DIR/config.json"
@@ -106,7 +113,7 @@ fi
 # --- systemd ------------------------------------------------------------------
 cat > "/etc/systemd/system/$SERVICE.service" <<UNIT
 [Unit]
-Description=Plex Modifier – Plex-Filmbibliothek prüfen und umbenennen
+Description=Kodi Modifier – Filmbibliothek für Kodi prüfen und umbenennen
 After=network-online.target remote-fs.target
 Wants=network-online.target
 
@@ -115,10 +122,10 @@ Type=simple
 User=$RUN_USER
 Group=$RUN_GROUP
 WorkingDirectory=$INSTALL_DIR
-Environment=PLEXMOD_DATA=$DATA_DIR
+Environment=KODIMOD_DATA=$DATA_DIR
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONIOENCODING=utf-8
-ExecStart=$(command -v python3) -m plexmod
+ExecStart=$(command -v python3) -m kodimod
 Restart=on-failure
 RestartSec=5
 UMask=0002
@@ -134,16 +141,16 @@ systemctl daemon-reload
 systemctl stop "$SERVICE" 2>/dev/null || true
 # Alte, von Hand gestartete Instanzen beenden – sonst blockieren sie den Port
 # und der Dienst müsste auf einen anderen ausweichen.
-STALE="$(pgrep -f -- '-m plexmod' | grep -vx "$$" || true)"
+STALE="$(pgrep -f -- '-m kodimod' | grep -vx "$$" || true)"
 if [[ -n "$STALE" ]]; then
-  c_warn "Beende alte Plex-Modifier-Instanz(en): $(echo $STALE | tr '
+  c_warn "Beende alte Kodi-Modifier-Instanz(en): $(echo $STALE | tr '
 ' ' ')"
   kill $STALE 2>/dev/null || true
   for _ in $(seq 1 10); do
-    pgrep -f -- '-m plexmod' | grep -vx "$$" >/dev/null || break
+    pgrep -f -- '-m kodimod' | grep -vx "$$" >/dev/null || break
     sleep 0.5
   done
-  kill -9 $(pgrep -f -- '-m plexmod' | grep -vx "$$") 2>/dev/null || true
+  kill -9 $(pgrep -f -- '-m kodimod' | grep -vx "$$") 2>/dev/null || true
 fi
 rm -f "$DATA_DIR/port"
 systemctl enable "$SERVICE" >/dev/null 2>&1
@@ -157,16 +164,16 @@ for _ in $(seq 1 60); do
 done
 REAL_PORT="$(cat "$DATA_DIR/port" 2>/dev/null || echo "$PORT")"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
-VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$INSTALL_DIR/plexmod/__init__.py")"
-PORT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("port", 8787))' "$DATA_DIR/config.json" 2>/dev/null || echo "$PORT")"
+VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$INSTALL_DIR/kodimod/__init__.py")"
+PORT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("port", 8788))' "$DATA_DIR/config.json" 2>/dev/null || echo "$PORT")"
 c_ok "Installierte Version: $VERSION"
 
 # Läuft noch eine von Hand gestartete (alte) Instanz? Die würde den Port blockieren.
 MAINPID="$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || echo 0)"
-OTHERS="$(pgrep -f -- '-m plexmod' | grep -vx "$MAINPID" | grep -vx "$$" || true)"
+OTHERS="$(pgrep -f -- '-m kodimod' | grep -vx "$MAINPID" | grep -vx "$$" || true)"
 if [[ -n "$OTHERS" ]]; then
   echo
-  c_warn "Es läuft noch eine andere Plex-Modifier-Instanz (PID: $(echo $OTHERS | tr '\n' ' '))."
+  c_warn "Es läuft noch eine andere Kodi-Modifier-Instanz (PID: $(echo $OTHERS | tr '\n' ' '))."
   c_warn "Die ist vermutlich alt und belegt Port $PORT. Beenden mit:  sudo kill $(echo $OTHERS | tr '\n' ' ')"
   c_warn "danach:  sudo systemctl restart $SERVICE"
 fi

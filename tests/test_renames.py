@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from plexmod.renames import build_export, from_journal, is_generic, name_key, parse_clean
+from kodimod.renames import build_export, from_journal, is_generic, name_key, parse_clean
 
 
 def mv(src, dst):
@@ -44,7 +44,7 @@ class ExportTest(unittest.TestCase):
 
     def test_undone_and_trash_ignored(self):
         j = [batch(mv("/F/a.mkv", "/F/A (2000)/A (2000).mkv"), undone=True),
-             batch({"op": "trash", "src": "/F/b", "dst": "/F/.plexmod-trash/x/b"})]
+             batch({"op": "trash", "src": "/F/b", "dst": "/F/.kodimod-trash/x/b"})]
         self.assertEqual(export(j), [])
         self.assertEqual(from_journal(j), {})
 
@@ -82,14 +82,14 @@ class ImportTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def make(self, files, sub="a", duration=None):
-        os.environ["PLEXMOD_DATA"] = str(self.tmp / sub / "data")
-        os.environ["PLEXMOD_ROOT"] = str(self.tmp / sub / "Plex")
+        os.environ["KODIMOD_DATA"] = str(self.tmp / sub / "data")
+        os.environ["KODIMOD_ROOT"] = str(self.tmp / sub / "Plex")
         os.environ.pop("TMDB_API_KEY", None)
         for rel in files:
             p = self.tmp / sub / "Plex" / "Filme" / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(b"x")
-        from plexmod.server import App
+        from kodimod.server import App
         self.app = App()
         self.app.media.ffprobe = None
         self.app.scanner.scan_now()
@@ -98,7 +98,7 @@ class ImportTest(unittest.TestCase):
         return self.app
 
     def load(self, *entries):
-        from plexmod.server import api_renames_import
+        from kodimod.server import api_renames_import
         data = {"format": "plex-modifier-renames", "version": 1, "entries": list(entries)}
         return api_renames_import(self.app, None, {}, {"name": "rename.json", "data": data})
 
@@ -109,7 +109,7 @@ class ImportTest(unittest.TestCase):
         return it["suggestion"]
 
     def test_round_trip(self):
-        from plexmod.server import api_apply, api_autofix, api_autofix_apply, api_renames_export
+        from kodimod.server import api_apply, api_autofix, api_autofix_apply, api_renames_export
         names = ["kraut ruebe 07.mkv", "wirrer ordner/xx_yy_film.mkv"]
         app = self.make(names)
         for old, (t, y) in zip(("kraut ruebe 07.mkv", "xx_yy_film.mkv"), (("Titanic", 1997), ("Das Boot", 1981))):
@@ -169,7 +169,7 @@ class ImportTest(unittest.TestCase):
         self.assertEqual((s["list_runtime"], s["auto_ok"]), ("other", False))
 
     def test_bad_files_rejected_and_list_kept(self):
-        from plexmod.server import ApiError, api_renames_clear, api_renames_import
+        from kodimod.server import ApiError, api_renames_clear, api_renames_import
         self.make(["wirr.mkv"])
         self.load(entry("wirr", "Titanic", 1997))
         good = {"format": "plex-modifier-renames", "version": 1}
