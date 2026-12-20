@@ -277,6 +277,9 @@ td.path { color: var(--dim); font-family: var(--mono); font-size: 12px; max-widt
 /* ---------- Duplikate ---------- */
 .dgroup { background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 16px; }
 .dgroup h3 { margin: 0 0 12px; font-size: 15px; display: flex; gap: 10px; align-items: center; }
+.dgroup .dreason { margin: -4px 0 12px; font-size: 13px; }
+.dgroup .alert { margin: 0 0 12px; }
+.d-sec .alert { margin: 0 0 8px; }
 .dcols { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 12px; }
 .dcol > div { min-width: 0; }
 .dcol { border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; grid-template-columns: 64px 1fr; gap: 12px; background: var(--panel); position: relative; }

@@ -19,7 +19,11 @@ Das ist die Kodi-Ausgabe des Plex Modifiers. Beide können nebeneinander laufen:
   - Release-Tags im Namen (`1080p.x264-GROUP`), Jahr fehlt, Titel unklar (`VTS_01_1`, Hash-Namen)
   - Untertitel falsch benannt oder in einem `Subs/`-Ordner
   - Junk-Dateien (Samples, `.txt`, `.url`), leere Ordner, Bonusmaterial außerhalb von `Extras`
-- **Duplikate**: gleicher TMDB-Treffer bzw. gleicher Titel, gleiches Jahr und gleiche Edition, oder identische Dateigröße. Die vermutlich beste Version wird markiert.
+- **Duplikate**: gleicher TMDB-Treffer bzw. gleicher Titel, gleiches Jahr und gleiche Edition, oder identische Dateigröße. Die vermutlich beste Version wird markiert und begründet:
+  - Gewertet werden Auflösung, Videobitrate (ohne geschätzten Ton) und Codec; bei fast gleicher Wertung entscheiden HDR, Tonkanäle und Bitrate. 720p mit 10 Mbit/s schlägt so 1080p mit 2,7 Mbit/s.
+  - Breitbildfilme ohne schwarze Balken (1920×784) zählen als 1080p.
+  - Hinweise bei unbekannter Tonsprache, fehlendem deutschen Ton oder abweichender Laufzeit. Gelöscht wird nichts automatisch.
+  - Die Richtwerte stehen oben in `kodimod/quality.py`.
 - **Auto-Fix**: Ordner anlegen, Dateien verschieben und umbenennen, mehrteilige Filme als `- pt1`/`- pt2`, Untertitel samt Sprachkürzel mitnehmen, Junk-Dateien optional in den Papierkorb. Vor dem Ausführen siehst du eine Vorschau.
 - **Identifizieren bei unklaren Titeln**: TMDB-Suche mit Postern, Vergleich der Laufzeit, Standbilder aus dem Film, eingebettete Titel, manuelle Eingabe mit Live-Vorschau.
 - **MediathekView-Downloads** (`Thema-Titel (Zusatz)-09.mp4`): Rubrik, Sender-Zusätze und Nummer werden entfernt, die Infodatei (`.txt`) und Untertitel berücksichtigt. Serienfolgen werden markiert und nicht automatisch umbenannt.
@@ -146,6 +150,7 @@ kodimod/folders.py    Filmordner auf mehreren Platten
 kodimod/naming.py     Namen parsen (Titel/Jahr/Edition/Teile)
 kodimod/layout.py     Ablageformat: Pfade bauen, prüfen, wiedererkennen
 kodimod/scanner.py    Bibliothek durchsuchen, Probleme und Duplikate erkennen, Vorschläge
+kodimod/quality.py    Auflösung einstufen, Kopien nach Bildqualität vergleichen
 kodimod/fixer.py      Umbenennungsplan, sichere Ausführung, Journal/Undo, Papierkorb
 kodimod/kodi.py       Kodi über JSON-RPC neu einlesen lassen
 kodimod/tmdb.py       TMDB-Client mit Cache
