@@ -90,6 +90,8 @@ Auf reinen Kodi-Systemen wie LibreELEC gibt es kein `apt`, dort funktioniert der
 
 Die sauberen Namen stecken in den Dateien. Platten umstecken, Programm dort starten, Filmordner und TMDB-Key neu eintragen. Nur der Verlauf zum Rückgängigmachen zieht nicht mit um.
 
+Neu hier? Das **Fragezeichen oben rechts** erklärt das Konzept in fünf kurzen Karten.
+
 ## Filmordner auf mehreren Platten
 
 Unter ⚙ → *Filmordner* beliebig viele Ordner hinzufügen, pro Platte einen. Wählst du ein ganzes Laufwerk und darin liegt ein Ordner wie `Filme`, wird nur dieser genommen.

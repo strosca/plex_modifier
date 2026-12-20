@@ -579,3 +579,13 @@ main { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
 #f-add[hidden] { display: none; }
 .tag.disk { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 640px) { .folder-alerts { padding: 0 14px; } }
+
+/* ---------- Einführung ---------- */
+.tour { font-size: 15px; line-height: 1.55; }
+.tour p { margin: 0 0 14px; }
+.tour p:last-child { margin-bottom: 0; }
+.tourbox { margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.tourdots { display: flex; gap: 6px; align-items: center; }
+.tourdots i { width: 7px; height: 7px; border-radius: 50%; background: var(--line2); }
+.tourdots i.on { background: var(--accent); width: 18px; border-radius: 99px; }
+.empty-state .btn { margin: 4px 2px; }

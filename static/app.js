@@ -297,7 +297,7 @@ function renderLibraryResults() {
       ? `<div class="empty-state"><div class="big">🎞️</div><h3>Bibliothek wird eingelesen …</h3><p>Einen Moment.</p></div>`
       : S.folders.length
       ? `<div class="empty-state"><div class="big">📂</div><h3>Keine Filme gefunden</h3><p>Stimmt der Filmordner in den <a href="#" onclick="openSettings();return false">Einstellungen</a>?</p></div>`
-      : `<div class="empty-state"><div class="big">📂</div><h3>Wo liegen deine Filme?</h3><p>Füge einen oder mehrere Ordner hinzu, auch auf verschiedenen Platten.<br>Dabei wird noch nichts umbenannt.</p><button class="btn primary" onclick="openSettings(true)">Filmordner hinzufügen</button></div>`;
+      : `<div class="empty-state"><div class="big">📂</div><h3>Wo liegen deine Filme?</h3><p>Füge einen oder mehrere Ordner hinzu, auch auf verschiedenen Platten.<br>Dabei wird noch nichts umbenannt.</p><button class="btn primary" onclick="openSettings(true)">Filmordner hinzufügen</button> <button class="btn" onclick="openTour()">Wie funktioniert das?</button></div>`;
     return;
   }
   if (!list.length) {
@@ -764,6 +764,7 @@ function syncLock() {
 
 /* ================================================================== Modal */
 function openModal(html, narrow = false) {
+  TOUR = null;
   const box = $("#modal-box");
   box.className = "modal" + (narrow ? " narrow" : "");
   box.innerHTML = html;
@@ -771,6 +772,7 @@ function openModal(html, narrow = false) {
   $$("[data-close]", box).forEach((b) => b.onclick = closeModal);
 }
 function closeModal() {
+  TOUR = null;
   // „Anpassen“ aus dem Auto-Fix heraus: beim Schließen zurück zur Liste (mit Häkchen & Position)
   const back = ID && AF_RETURN ? AF_RETURN : null;
   $("#modal").classList.remove("on"); ID = null;
@@ -1137,6 +1139,47 @@ async function openAutofix(restore = null) {
   };
 }
 
+/* ---------------- Kurze Einführung: das Konzept in fünf Karten */
+function tourSteps() {
+  const own = S.caps.own_folder !== false;
+  return [
+    ["Worum geht es?", `<p>Kodi erkennt einen Film an seinem Namen. Heißt die Datei kryptisch, fehlen Poster und Beschreibung, oder es erscheint der falsche Film.</p>
+      <div class="tourbox rename"><span class="from">titanic.german.1080p.x264-abc.mkv</span><span class="to">Titanic (1997)/Titanic (1997).mkv</span></div>
+      <p>Dieses Programm findet solche Dateien und schlägt saubere Namen vor. Am Film selbst ändert es nichts, nur an Name und Ordner.</p>`],
+    ["1. Filme einlesen", `<p>In den Einstellungen wählst du deine <b>Filmordner</b>, gern auf mehreren Platten. Das Einlesen schaut nur nach und benennt nichts um.</p>
+      <p>Trag dort auch einen kostenlosen <b>TMDB-Key</b> ein. Damit schlägt das Programm Filme in einer Online-Datenbank nach und findet Titel, Jahr und Poster viel zuverlässiger.</p>`],
+    ["2. Vorschläge prüfen", `<p>Unter <b>Probleme</b> steht alles, was noch nicht passt, mit einem Vorschlag und dem Grund dafür:</p>
+      <div class="tourbox tags"><span class="tag ok">TMDB 97 %</span><span class="tag ok">Jahr aus Name bestätigt</span><span class="tag info">Aus Liste</span><span class="tag warn">Laufzeit nicht geprüft</span></div>
+      <p><b>Übernehmen</b> benennt um, mit <b>Anpassen</b> suchst du den richtigen Film selbst. <b>Auto-Fix</b> erledigt alle sicheren Fälle auf einmal und zeigt vorher, was passiert.</p>
+      <p class="muted">Hat dir jemand eine <b>rename.json</b> gegeben? In den Einstellungen importieren, dann kommen seine Namen als Vorschlag „Aus Liste“ dazu.</p>`],
+    ["3. Nichts geht verloren", `<p>Jede Änderung steht im <b>Verlauf</b> und lässt sich dort rückgängig machen. Vorhandene Dateien werden nie überschrieben.</p>
+      <p>Unter <b>Duplikate</b> siehst du Filme, die du doppelt hast, auch auf verschiedenen Platten. Was du dort entfernst, landet erst im Papierkorb. Endgültig weg ist es nur, wenn du ihn im Verlauf leerst.</p>`],
+    ["4. Ab in Kodi", `<p>Räum am besten auf, <b>bevor</b> du die Filme in Kodi einliest. Für Kodi ist ein umbenannter Film ein neuer Film, der „Gesehen“-Status geht dabei verloren.</p>
+      <p>Füge dann in Kodi dieselben Ordner als Filmquelle hinzu und schalte die Option „Movies are in separate folders that match the movie title“ <b>${own ? "ein" : "aus"}</b>.</p>
+      <div class="alert info"><b>Tipp für den Anfang:</b> Probier es mit ein paar kopierten Filmen in einem Testordner aus.</div>`],
+  ];
+}
+
+let TOUR = null;   // aktuelle Karte, solange die Einführung offen ist
+function openTour(n = 0) {
+  closeDrawer();
+  const steps = tourSteps(), last = n === steps.length - 1;
+  const fresh = !(S.folders || []).length;
+  openModal(`
+    <div class="m-head"><h3>${steps[n][0]}</h3><div class="spacer"></div><button class="btn icon ghost" data-close aria-label="Einführung schließen">${I.close}</button></div>
+    <div class="m-body tour">${steps[n][1]}</div>
+    <div class="m-foot"><div class="tourdots" aria-label="Karte ${n + 1} von ${steps.length}">${steps.map((_, i) => `<i class="${i === n ? "on" : ""}"></i>`).join("")}</div><div class="spacer"></div>
+      ${n ? `<button class="btn ghost" id="tour-back">Zurück</button>` : ""}
+      <button class="btn primary" id="tour-next">${!last ? "Weiter" : fresh ? "Filmordner wählen" : "Los geht’s"}</button></div>`, true);
+  TOUR = n;
+  if (n) $("#tour-back").onclick = () => openTour(n - 1);
+  $("#tour-next").onclick = () => {
+    if (!last) { openTour(n + 1); return; }
+    closeModal();
+    if (fresh) openSettings(true); else go("problems");
+  };
+}
+
 /* ---------------- Filmordner, auch auf mehreren Platten */
 const FOLDERS = { list: [], changed: false };
 
@@ -1371,7 +1414,8 @@ function toast(msg, type = "", action = null) {
 $$("#tabs button").forEach((b) => b.onclick = () => go(b.dataset.view));
 $("#btn-scan").onclick = async () => { try { await api("/api/scan", {}); S.status.scanning = true; S.status.progress = 0; S.status.total = 0; renderProgress(); } catch (e) { toast(e.message, "err"); } };
 $("#btn-autofix").onclick = () => openAutofix();
-$("#btn-settings").onclick = openSettings;
+$("#btn-settings").onclick = () => openSettings();
+$("#btn-tour").onclick = () => openTour();
 $("#scrim").onclick = closeDrawer;
 function handleHash() {
   const h = location.hash.slice(1);
@@ -1384,6 +1428,8 @@ function handleHash() {
 window.addEventListener("hashchange", handleHash);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { if ($(".lightbox")) $(".lightbox").remove(); else if ($("#modal").classList.contains("on")) closeModal(); else closeDrawer(); }
+  if (TOUR !== null && e.key === "ArrowRight" && TOUR < tourSteps().length - 1) openTour(TOUR + 1);
+  else if (TOUR !== null && e.key === "ArrowLeft" && TOUR > 0) openTour(TOUR - 1);
   if (e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { const q = $("#q"); if (q) { e.preventDefault(); q.focus(); } }
 });
 
