@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import naming as N
+from . import quality as Q
 from .ratings import LimitReached, RatingsError
 from .renames import RenameList
 from .tmdb import TmdbError
@@ -56,20 +57,6 @@ def _is_sample(name: str, size: int) -> bool:
 def _is_local_extra(name: str) -> bool:
     stem, _ = N.split_ext(name)
     return stem.lower().endswith(N.LOCAL_EXTRA_SUFFIXES)
-
-
-def _height_label(h: Optional[int]) -> Optional[str]:
-    if not h:
-        return None
-    if h >= 1600:
-        return "2160p"
-    if h >= 900:
-        return "1080p"
-    if h >= 650:
-        return "720p"
-    if h >= 500:
-        return "576p"
-    return "SD"
 
 
 class Scanner:
@@ -458,7 +445,7 @@ class Scanner:
             it["media_state"], it["media_msg"] = "ok", None
         if pm and not pm.get("error"):
             m = pm
-            it["resolution"] = _height_label(m.get("height"))
+            it["resolution"] = Q.resolution_label(m.get("width"), m.get("height"))
             it["duration"] = m.get("duration")
             it["vcodec"] = m.get("vcodec")
             it["hdr"] = m.get("hdr")
@@ -734,6 +721,9 @@ class Scanner:
                 g["kind"] = "title"  # Titel-Treffer ist aussagekräftiger als nur gleiche Größe
             g["items"].extend(i for i in ids if i not in g["items"])
         out = list(merged.values())
+        by_id = {it["id"]: it for it in items}
+        for g in out:
+            g["quality"] = Q.compare([by_id[i] for i in g["items"]])
         dup_ids = {i for g in out for i in g["items"]}
         for it in items:
             it["issues"] = [i for i in it["issues"] if i["code"] != "duplicate"]
@@ -965,6 +955,7 @@ class Scanner:
             "added": it["added"],
             "resolution": it.get("resolution"),
             "hdr": it.get("hdr"),
+            "vcodec": it.get("vcodec"),
             "duration": it.get("duration"),
             "media_state": it.get("media_state"),
             "media_msg": it.get("media_msg"),
