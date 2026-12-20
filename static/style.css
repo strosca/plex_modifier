@@ -561,3 +561,21 @@ main { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
 .laymine .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; font-weight: 650; }
 .kodirow { grid-template-columns: 1fr auto; }
 #s-kodi-state .good { color: #6ee3ad; } #s-kodi-state .bad { color: #ff8d90; }
+
+/* ---------- Filmordner ---------- */
+.folder-alerts { padding: 0 28px; }
+.folder-alerts .alert { overflow-wrap: anywhere; }
+.folders { padding-top: 12px; }
+.folder { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+.folder > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.folder small { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.folder small.bad { color: #ff8d90; }
+.picker { margin: 8px 0; }
+.pickrow { grid-template-columns: minmax(0, 1fr) auto; }
+.picklist { max-height: 230px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 10px; margin: 8px 0; }
+.picklist button { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 10px 12px; cursor: pointer; overflow-wrap: anywhere; }
+.picklist button:last-child { border-bottom: 0; }
+.picklist button:hover { background: var(--panel2); }
+#f-add[hidden] { display: none; }
+.tag.disk { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .folder-alerts { padding: 0 14px; } }

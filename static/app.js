@@ -98,7 +98,7 @@ async function loadState() {
   const d = await api("/api/state");
   S.items = d.items; S.byId = Object.fromEntries(d.items.map((i) => [i.id, i]));
   S.stats = d.stats; S.dups = d.duplicates; S.empty = d.empty_dirs; S.caps = d.capabilities;
-  S.status = d.status; S.version = d.version; S.media = d.media || {}; S.renames = d.renames || null;
+  S.status = d.status; S.version = d.version; S.media = d.media || {}; S.renames = d.renames || null; S.folders = d.folders || [];
   render();
 }
 
@@ -123,6 +123,7 @@ function render() {
   $("#c-problems").textContent = S.stats.needs_fix || "";
   $("#c-duplicates").textContent = S.stats.duplicates || "";
   renderStats();
+  renderFolderAlerts();
   renderProgress();
   const main = $("#main");
   if (S.view === "library") renderLibrary(main);
@@ -163,6 +164,20 @@ function renderProgress() {
   if (S.status.error && S.status.error !== S._lastErr) { S._lastErr = S.status.error; toast(S.status.error, "err"); }
   if (S.status.ratings_note && S.status.ratings_note !== S._lastNote) { S._lastNote = S.status.ratings_note; toast(S.status.ratings_note); }
 }
+
+/* Filmordner: abgezogene oder nicht eingehängte Platten deutlich melden */
+function folderState(f) {
+  const last = f.before ? `, zuletzt ${f.before} Filme` : "";
+  if (f.state === "missing") return `nicht erreichbar${last}`;
+  if (f.state === "empty") return `leer${last} – Platte nicht eingehängt?`;
+  return "";
+}
+function renderFolderAlerts() {
+  const bad = (S.folders || []).filter((f) => f.state !== "ok");
+  $("#folder-alerts").innerHTML = bad.map((f) => `<div class="alert warn"><b>${esc(f.path)}</b> ist ${esc(folderState(f))}. Die Filme von dort fehlen gerade in allen Listen. Platte anschließen und neu scannen.</div>`).join("");
+}
+/* Bei mehreren Filmordnern dazuschreiben, wo ein Film liegt */
+const onDisk = (it) => (S.folders || []).length > 1 ? `<span class="tag disk" title="${esc(it.library)}">💾 ${esc(it.library)}</span>` : "";
 
 function renderStats() {
   const st = S.stats;
@@ -280,7 +295,9 @@ function renderLibraryResults() {
   if (!S.items.length) {
     box.innerHTML = S.status.scanning
       ? `<div class="empty-state"><div class="big">🎞️</div><h3>Bibliothek wird eingelesen …</h3><p>Einen Moment.</p></div>`
-      : `<div class="empty-state"><div class="big">📂</div><h3>Keine Filme gefunden</h3><p>Prüfe den Bibliothekspfad in den <a href="#" onclick="openSettings();return false">Einstellungen</a>.</p></div>`;
+      : S.folders.length
+      ? `<div class="empty-state"><div class="big">📂</div><h3>Keine Filme gefunden</h3><p>Stimmt der Filmordner in den <a href="#" onclick="openSettings();return false">Einstellungen</a>?</p></div>`
+      : `<div class="empty-state"><div class="big">📂</div><h3>Wo liegen deine Filme?</h3><p>Füge einen oder mehrere Ordner hinzu, auch auf verschiedenen Platten.<br>Dabei wird noch nichts umbenannt.</p><button class="btn primary" onclick="openSettings(true)">Filmordner hinzufügen</button></div>`;
     return;
   }
   if (!list.length) {
@@ -425,7 +442,7 @@ function problemRow(it) {
     ${posterHTML(it, "mini-poster")}
     <div style="min-width:0">
       <div class="title"><a href="#" class="p-open" onclick="return false" style="color:inherit;text-decoration:none">${esc(it.title || it.primary)}</a>
-        ${it.year ? `<span class="dim">${it.year}</span>` : ""}<div class="tags">${issueTags(it.issues)}</div></div>
+        ${it.year ? `<span class="dim">${it.year}</span>` : ""}<div class="tags">${issueTags(it.issues)}${onDisk(it)}</div></div>
       <div class="rename"><span class="from">${esc(cur)}</span>
         ${s && s.conflict ? `<span class="note warn">„${esc(s.show)}“ existiert bereits – vermutlich ein Duplikat. <a href="#duplicates">Duplikate prüfen</a></span>`
           : s && it.needs_fix && isDisputed(it) ? disputePicker(s)
@@ -510,7 +527,7 @@ function renderDuplicates(main) {
           ${posterHTML(it, "mini-poster")}
           <div style="min-width:0">
             <div style="font-weight:650">${esc(it.title)} ${it === best ? '<span class="tag ok">beste</span>' : ""}</div>
-            <dl class="kv"><dt>Pfad</dt><dd class="mono">${esc(it.dir || "(Bibliothekswurzel)")}/${esc(it.primary)}</dd>
+            <dl class="kv">${S.folders.length > 1 ? `<dt>Platte</dt><dd class="mono">${esc(it.library)}</dd>` : ""}<dt>Pfad</dt><dd class="mono">${esc(it.dir ? it.dir + "/" : "")}${esc(it.primary)}</dd>
               <dt>Größe</dt><dd>${fmtSize(it.size)}</dd>
               <dt>Auflösung</dt><dd>${esc(it.resolution || "?")}${it.hdr ? " · HDR" : ""}</dd>
               ${it.duration ? `<dt>Laufzeit</dt><dd>${fmtDur(it.duration)}</dd>` : ""}
@@ -528,7 +545,7 @@ function renderDuplicates(main) {
 
 async function trashItem(id) {
   const it = S.byId[id];
-  if (!confirm(`„${it.title}“ (${it.dir || it.primary}, ${fmtSize(it.size)}) in den Papierkorb verschieben?\n\nDer Papierkorb liegt in der Bibliothek (.kodimod-trash) und wird von Kodi ausgelassen. Rückgängig machen ist möglich.`)) return;
+  if (!confirm(`„${it.title}“ (${S.folders.length > 1 ? it.library + ": " : ""}${it.dir || it.primary}, ${fmtSize(it.size)}) in den Papierkorb verschieben?\n\nDer Papierkorb liegt in der Bibliothek (.kodimod-trash) und wird von Kodi ausgelassen. Rückgängig machen ist möglich.`)) return;
   try {
     const r = await api("/api/trash-item", { id });
     toast("In den Papierkorb verschoben", "ok", r.batch ? { label: "Rückgängig", fn: () => undo(r.batch) } : null);
@@ -822,7 +839,7 @@ async function openIdentify(id) {
             <input type="range" id="sc-range" min="0.5" max="99.5" step="0.5" value="50" aria-label="Position im Film">
           </div>
           <div class="help">Zeitangabe = Stelle im Film. Bild oben antippen springt dorthin; großes Bild antippen vergrößert es.</div>` :
-          `<div class="sep"></div><div class="help">Tipp: Mit installiertem <code>ffmpeg</code> zeigt dieses Fenster Standbilder aus dem Film zur Identifikation.</div>`}
+          `<div class="sep"></div><div class="help">Tipp: Mit <code>ffmpeg</code> zeigt dieses Fenster Standbilder aus dem Film. Installieren mit <code>${esc(S.caps.ffmpeg_hint)}</code>, danach das Programm neu starten.</div>`}
         <div class="sep"></div>
         <label>Aktuelle Dateien</label>
         <div class="filelist">${d.file_list.map((f) => `<div>${esc(f.name)}<span class="sz">${fmtSize(f.size)}</span></div>`).join("")}${d.subs.map((n) => `<div class="dim">${esc(n)}</div>`).join("")}</div>
@@ -1120,6 +1137,59 @@ async function openAutofix(restore = null) {
   };
 }
 
+/* ---------------- Filmordner, auch auf mehreren Platten */
+const FOLDERS = { list: [], changed: false };
+
+function setupFolders(list, pick) {
+  FOLDERS.list = list.slice(); FOLDERS.changed = false;
+  renderFolders();
+  if (pick) browseFolders("");
+}
+
+function renderFolders() {
+  const box = $("#s-folders"); if (!box) return;
+  box.innerHTML = `<label>Filmordner</label>
+    <div class="laybox folders">
+      ${FOLDERS.list.map((f, i) => {
+        const bad = folderState(f);
+        const info = bad || [f.movies ? `${f.movies} Filme` : FOLDERS.changed ? "wird nach dem Speichern eingelesen" : "keine Filme", f.total ? `${fmtSize(f.free)} von ${fmtSize(f.total)} frei` : ""].filter(Boolean).join(" · ");
+        return `<div class="folder"><span class="sdot ${bad ? "error" : f.writable === false ? "warn" : "ok"}"></span><div><div class="mono">${esc(f.path)}</div><small class="${bad ? "bad" : ""}">${esc(info)}</small>${!bad && f.writable === false ? '<small class="bad">Kein Schreibrecht, umbenennen geht hier nicht</small>' : ""}</div>
+          <button class="btn icon ghost" data-frm="${i}" title="Aus der Liste nehmen" aria-label="${esc(f.path)} aus der Liste nehmen">${I.close}</button></div>`;
+      }).join("") || `<div class="muted" style="padding:6px 0">Noch kein Ordner. Mehrere Platten sind kein Problem, Duplikate werden über alle hinweg gefunden.</div>`}
+      <div id="f-pick"></div>
+      <button class="btn small" id="f-add">＋ Ordner hinzufügen</button>
+    </div>`;
+  $$("[data-frm]").forEach((b) => b.onclick = () => { FOLDERS.list.splice(+b.dataset.frm, 1); FOLDERS.changed = true; renderFolders(); });
+  $("#f-add").onclick = () => browseFolders("");
+}
+
+async function browseFolders(path) {
+  const box = $("#f-pick"); if (!box) return;
+  let r;
+  try { r = await api(`/api/folders/browse?path=${encodeURIComponent(path)}`); } catch (e) { toast(e.message, "err"); return; }
+  if (!$("#f-pick")) return;
+  $("#f-add").hidden = true;
+  box.innerHTML = `<div class="picker">
+    <div class="searchrow pickrow"><input id="f-path" class="mono" value="${esc(r.path)}" placeholder="${esc(S.caps.example_path || "")}" spellcheck="false" autocapitalize="off" autocorrect="off" aria-label="Ordnerpfad"><button class="btn primary" id="f-take">Diesen nehmen</button></div>
+    <div class="picklist">
+      ${r.parent !== null ? `<button data-go="${esc(r.parent)}">↩ zurück</button>` : ""}
+      ${r.dirs.map((d) => `<button data-go="${esc(d.path)}">📁 ${esc(d.name)}</button>`).join("") || '<div class="muted" style="padding:8px 10px">Keine Unterordner</div>'}
+    </div>
+    <button class="btn small ghost" id="f-cancel">Abbrechen</button></div>`;
+  $$("[data-go]", box).forEach((b) => b.onclick = () => browseFolders(b.dataset.go));
+  $("#f-cancel").onclick = () => renderFolders();
+  const take = async () => {
+    try {
+      const c = await api("/api/folders/check", { path: $("#f-path").value, existing: FOLDERS.list.map((f) => f.path) });
+      FOLDERS.list.push(...c.folders); FOLDERS.changed = true;
+      renderFolders();
+      toast(c.note || "Hinzugefügt – jetzt unten speichern", c.note ? "" : "ok");
+    } catch (e) { toast(e.message, "err"); }
+  };
+  $("#f-take").onclick = take;
+  $("#f-path").onkeydown = (e) => { if (e.key === "Enter") take(); };
+}
+
 /* ---------------- Ablageformat mit Vorschau */
 function layoutValues() {
   return { layout: $("input[name=lay]:checked").value, layout_custom: $("#s-layout_custom").value.trim() };
@@ -1177,7 +1247,7 @@ function layoutTree(paths) {
 }
 
 /* ---------------- Einstellungen */
-async function openSettings() {
+async function openSettings(addFolder = false) {
   closeDrawer();
   let d;
   try { d = await api("/api/settings"); } catch (e) { toast(e.message, "err"); return; }
@@ -1186,6 +1256,7 @@ async function openSettings() {
   openModal(`
     <div class="m-head"><h3>Einstellungen</h3><div class="spacer"></div><button class="btn icon ghost" data-close>${I.close}</button></div>
     <div class="m-body">
+      <div id="s-folders"></div>
       <div class="tags" style="margin-bottom:18px">${yes(c.ffprobe, "ffprobe")}${yes(c.ffmpeg, "ffmpeg")}${yes(c.tmdb, "TMDB")}${yes(c.kodi, "Kodi")}<span class="tag">v${esc(c.version)}</span></div>
       <div style="display:flex;gap:12px;align-items:center;margin:-6px 0 20px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel)">
         <div style="flex:1;font-size:12.5px" class="muted">Nach einem Update: alle Filme mit der aktuellen Logik neu bewerten (TMDB-Zuordnungen &amp; Cache verwerfen, Mediainfos bleiben).</div>
@@ -1193,9 +1264,6 @@ async function openSettings() {
       <div id="s-layout"></div>
       <div id="s-renames"></div>
       <div class="settings-grid">
-        <div class="full"><label>Hauptordner mit deinen Filmen</label><input id="s-media_root" value="${esc(s.media_root)}">
-          <div class="help">Erkannte Film-Bibliotheken: ${d.detected_libraries.map((l) => `<code>${esc(l)}</code>`).join(", ") || "<b>keine</b>"}<br>Unterordner mit „Film/Movie/Kino“ im Namen werden automatisch erkannt, Serien/Musik übersprungen.</div></div>
-        <div class="full"><label>Film-Bibliotheken manuell (eine pro Zeile, optional)</label><textarea id="s-libraries" rows="2" placeholder="/Medien/Filme">${esc((s.libraries || []).join("\n"))}</textarea></div>
         <div class="full"><label>TMDB API-Key oder Read-Access-Token</label><input id="s-tmdb_api_key" type="password" value="${esc(s.tmdb_api_key)}" placeholder="kostenlos auf themoviedb.org">
           <div class="help">Für Online-Suche, Poster, Duplikat-Erkennung über verschiedene Schreibweisen. <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Key beantragen</a></div></div>
         <div class="full"><label>OMDb API-Key (für IMDb- und Rotten-Tomatoes-Bewertungen)</label><input id="s-omdb_api_key" type="password" value="${esc(s.omdb_api_key || "")}" placeholder="optional · kostenlos auf omdbapi.com">
@@ -1225,6 +1293,7 @@ async function openSettings() {
     </div>
     <div class="m-foot"><div class="spacer"></div><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="s-save">Speichern</button></div>`, true);
   renderRenames();
+  setupFolders(d.folders, addFolder === true);
   setupLayout(d);
   $("#s-kodi-check").onclick = async () => {
     const b = $("#s-kodi-check"), st = $("#s-kodi-state");
@@ -1261,10 +1330,11 @@ async function openSettings() {
     } catch (e) { toast(e.message, "err"); }
   };
   $("#s-save").onclick = async () => {
-    const keys = ["media_root", "libraries", "tmdb_api_key", "omdb_api_key", "tmdb_language", "title_language", "folder_id_tag", "kodi_url", "kodi_user", "kodi_password", "auth_user", "auth_password", "port"];
+    const keys = ["tmdb_api_key", "omdb_api_key", "tmdb_language", "title_language", "folder_id_tag", "kodi_url", "kodi_user", "kodi_password", "auth_user", "auth_password", "port"];
     const out = {};
     keys.forEach((k) => out[k] = $("#s-" + k).value);
     Object.assign(out, layoutValues());
+    if (FOLDERS.changed) out.libraries = FOLDERS.list.map((f) => f.path);
     out.kodi_clean = $("#s-kodi_clean").value === "1";
     out.use_ffprobe = $("#s-use_ffprobe").value === "1";
     try {

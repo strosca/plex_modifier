@@ -12,14 +12,20 @@ import socket
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.request
+import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
 from . import layout as L
+from . import folders as F
 from . import naming as N
+from . import system
 from .config import Config
 from .fixer import Fixer, PlanError, id_tag_for
 from .mediainfo import MediaInfo
@@ -58,6 +64,7 @@ class App:
             "ffmpeg": bool(self.media.ffmpeg),
             "tmdb": self.tmdb.enabled,
             "ratings": self.ratings.enabled,
+            "system": system.NAME, "example_path": system.EXAMPLE_PATH, "ffmpeg_hint": system.FFMPEG_HINT,
             "kodi": bool(self.config["kodi_url"]),
             "own_folder": self.scanner.layout.own_folder, "id_in_name": self.scanner.layout.has_id,
             "version": __version__,
@@ -94,7 +101,7 @@ class App:
             items = [i for i in self.scanner.items if i["needs_fix"]]
         for it in items:
             s = it.get("suggestion")
-            entry = {"id": it["id"], "from": os.path.join(it["dir"], it["primary"]) if it["dir"] else it["primary"],
+            entry = {"id": it["id"], "from": f"{it['dir']}/{it['primary']}" if it["dir"] else it["primary"],
                      "library": it["library"], "issues": [i["code"] for i in it["issues"]]}
             if not s:
                 entry.update(status="manual", reason="Titel/Jahr unklar – manuell zuordnen")
@@ -139,7 +146,9 @@ class App:
 
     def kodi_update(self) -> None:
         c = self.config
-        update_library(c["kodi_url"], c["kodi_user"], c["kodi_password"], bool(c["kodi_clean"]))
+        update_library(c["kodi_url"], c["kodi_user"], c["kodi_password"],
+                       # fehlt eine Platte, würde Kodi beim Bereinigen alle ihre Filme vergessen
+                       bool(c["kodi_clean"]) and all(f["state"] == "ok" for f in self.scanner.folders()))
 
     def _kodi_update_quiet(self) -> None:
         try:
@@ -171,10 +180,11 @@ def route(method: str, pattern: str):
 @route("GET", r"/api/state")
 def api_state(app: App, req, q, body):
     sc = app.scanner
+    folders = sc.folders()
     with sc.lock:
         items = [sc.summary(i) for i in sc.items]
         return {"version": sc.version, "status": dict(sc.status), "stats": sc.stats(), "items": items,
-                "duplicates": sc.duplicates, "empty_dirs": sc.empty_dirs, "renames": sc.renames_info(),
+                "duplicates": sc.duplicates, "empty_dirs": sc.empty_dirs, "renames": sc.renames_info(), "folders": folders,
                 "capabilities": app.capabilities(), "media_pending": app.media.pending(), "media": app.media.progress()}
 
 
@@ -425,9 +435,31 @@ def api_trash_empty(app: App, req, q, body):
 
 @route("GET", r"/api/settings")
 def api_settings(app: App, req, q, body):
-    return {"settings": app.config.public(), "detected_libraries": [str(p) for p in app.config.library_roots()],
+    return {"settings": app.config.public(), "folders": app.scanner.folders(),
             "layouts": [{"key": k, "label": a, "desc": b, "format": f} for k, (a, b, f) in L.PRESETS.items()],
             "layout_fields": L.FIELDS, "data_dir": str(app.config.data_dir), "capabilities": app.capabilities()}
+
+
+@route("GET", r"/api/folders/browse")
+def api_folders_browse(app: App, req, q, body):
+    try:
+        return F.browse((q.get("path") or [""])[0])
+    except F.FolderError as exc:
+        raise ApiError(400, str(exc)) from exc
+
+
+@route("POST", r"/api/folders/check")
+def api_folders_check(app: App, req, q, body):
+    try:
+        r = F.check_new(body.get("path") or "", [str(p) for p in body.get("existing") or []])
+    except F.FolderError as exc:
+        raise ApiError(400, str(exc)) from exc
+
+    class Cfg:
+        @staticmethod
+        def configured_roots():
+            return [Path(p) for p in r["paths"]]
+    return {"note": r["note"], "folders": F.status(Cfg, app.scanner.items, app.scanner.seen)}
 
 
 @route("GET", r"/api/ratings")
@@ -453,6 +485,11 @@ def api_settings_save(app: App, req, q, body):
             L.Layout(str(new.get("layout_custom") or ""))
         except L.LayoutError as exc:
             raise ApiError(400, f"Ablageformat: {exc}") from exc
+    if new.get("libraries"):
+        libs = new["libraries"] if isinstance(new["libraries"], list) else str(new["libraries"]).splitlines()
+        clash = F.overlapping([system.normalize_path(p) for p in libs if str(p).strip()])
+        if clash:
+            raise ApiError(400, clash)
     old_libs = (app.config["media_root"], list(app.config["libraries"] or []), app.scanner.layout.format)
     app.config.update(new)
     if app.config["omdb_api_key"] != old_omdb:
@@ -500,7 +537,7 @@ def api_layout_preview(app: App, req, q, body):
             if not s or s.get("conflict"):
                 continue
             ext = os.path.splitext(it["primary"])[1]
-            cur = os.path.join(it["dir"], it["primary"]) if it["dir"] else it["primary"]
+            cur = f"{it['dir']}/{it['primary']}" if it["dir"] else it["primary"]
             new = path(s["title"], s["year"], s.get("tmdb_id"), s.get("imdb_id"), ext, original=s.get("original_title"),
                        edition=s.get("edition"), aufloesung=it.get("resolution"))
             if new != cur and not lay.conforms(it["dir"], N.split_ext(it["primary"])[0], len(it["files"]) > 1):
@@ -641,10 +678,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def _port_free(bind: str, port: int) -> bool:
-    # SO_REUSEADDR wie beim echten Server: Verbindungen im TIME_WAIT (nach einem
-    # Neustart) zählen nicht als belegt.
+    # gleiche Optionen wie beim echten Server, siehe system.set_port_options
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        system.set_port_options(s)
         try:
             s.bind((bind if bind != "0.0.0.0" else "", port))
             return True
@@ -677,27 +713,72 @@ def _lan_ip() -> str:
         return "127.0.0.1"
 
 
-def main() -> None:
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False  # macht system.set_port_options passend zum System
+
+    def server_bind(self) -> None:
+        system.set_port_options(self.socket)
+        super().server_bind()
+
+
+def running_instance(config: Config) -> Optional[str]:
+    """Adresse eines schon laufenden Kodi Modifiers (z.B. nach doppeltem Doppelklick)."""
+    ports = [int(config["port"] or 8788)]
+    try:
+        ports.insert(0, int((config.data_dir / "port").read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+    for port in dict.fromkeys(ports):
+        url = f"http://127.0.0.1:{port}/"
+        try:
+            with urllib.request.urlopen(url + "api/status", timeout=2) as resp:
+                server = resp.headers.get("Server", "")
+        except urllib.error.HTTPError as exc:   # 401: läuft, aber mit Login
+            server = exc.headers.get("Server", "")
+        except (OSError, ValueError):
+            continue
+        if server.startswith("kodi-modifier/"):
+            return url
+    return None
+
+
+def main(desktop: bool = False) -> None:
+    """desktop: von Hand gestartet (start.py), dann die Oberfläche gleich im Browser öffnen."""
+    if desktop:
+        url = running_instance(Config())
+        if url:
+            print(f"Der Kodi Modifier läuft schon: {url}")
+            if system.has_display():
+                webbrowser.open(url)
+            return
     mimetypes.add_type("application/javascript", ".js")
     mimetypes.add_type("text/css", ".css")
     app = App()
     Handler.app = app
-    bind = app.config["bind"] or "0.0.0.0"
-    port = _find_port(bind, int(app.config["port"] or 8787))
+    bind = app.config["bind"] or system.DEFAULT_BIND
+    port = _find_port(bind, int(app.config["port"] or 8788), 0 if desktop else 20)
     if port != int(app.config["port"]):
         print(f"[kodi-modifier] Port {app.config['port']} belegt – nutze {port}")
     try:
         (app.config.data_dir / "port").write_text(str(port), encoding="utf-8")
     except OSError:
         pass
-    httpd = ThreadingHTTPServer((bind, port), Handler)
-    httpd.daemon_threads = True
+    httpd = Server((bind, port), Handler)
     libs = ", ".join(str(p) for p in app.config.library_roots()) or "(keine gefunden!)"
     print(f"[kodi-modifier] v{__version__} – Bibliotheken: {libs}")
     print(f"[kodi-modifier] Daten: {app.config.data_dir}")
     print(f"[kodi-modifier] ffprobe: {'ja' if app.media.ffprobe else 'nein'}, "
           f"TMDB: {'ja' if app.tmdb.enabled else 'nein'}")
-    print(f"[kodi-modifier] Web-Oberfläche: http://{_lan_ip()}:{port}/", flush=True)
+    if desktop and not app.media.ffprobe:
+        print(f"[kodi-modifier] Tipp: Mit ffmpeg erkennt das Programm Laufzeit und Auflösung: {system.FFMPEG_HINT}")
+    local = bind.startswith("127.")
+    print(f"[kodi-modifier] Web-Oberfläche: http://{'localhost' if local else _lan_ip()}:{port}/", flush=True)
+    if desktop:
+        print("\nDieses Fenster offen lassen, solange du den Kodi Modifier benutzt. Beenden: Fenster schließen oder Strg+C.",
+              flush=True)
+        if system.has_display():
+            threading.Thread(target=webbrowser.open, args=(f"http://127.0.0.1:{port}/",), daemon=True).start()
     app.scanner.start_scan()
     try:
         httpd.serve_forever()

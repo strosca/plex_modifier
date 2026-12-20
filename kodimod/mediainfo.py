@@ -5,12 +5,13 @@ import hashlib
 import json
 import os
 import queue
-import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
+
+from . import system
 
 
 def file_key(path: Path) -> Optional[str]:
@@ -62,8 +63,8 @@ def extract_duration(data: dict) -> int:
 
 class MediaInfo:
     def __init__(self, data_dir: Path, enabled: bool = True) -> None:
-        self.ffprobe = shutil.which("ffprobe") if enabled else None
-        self.ffmpeg = shutil.which("ffmpeg") if enabled else None
+        self.ffprobe = system.find_tool("ffprobe") if enabled else None
+        self.ffmpeg = system.find_tool("ffmpeg") if enabled else None
         self.cache_path = data_dir / "mediainfo.json"
         self.thumb_dir = data_dir / "thumbs"
         self.thumb_dir.mkdir(parents=True, exist_ok=True)
@@ -163,7 +164,7 @@ class MediaInfo:
         try:
             out = subprocess.run(
                 [self.ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
-                capture_output=True, timeout=180, check=False,
+                capture_output=True, timeout=180, check=False, **system.NO_WINDOW,
             )
         except subprocess.TimeoutExpired:
             return fail("ffprobe hat nach 3 min nicht geantwortet (Laufwerk im Ruhezustand/langsam?)")
@@ -216,7 +217,7 @@ class MediaInfo:
             out = subprocess.run(
                 [self.ffmpeg, "-v", "error", "-ss", str(seek), "-i", str(path), "-frames:v", "1",
                  "-vf", f"scale={int(width)}:-2", "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1"],
-                capture_output=True, timeout=45, check=False,
+                capture_output=True, timeout=45, check=False, **system.NO_WINDOW,
             )
         except (OSError, subprocess.TimeoutExpired):
             return None

@@ -1,0 +1,41 @@
+# Tests auf echtem Windows und Linux, damit beides funktioniert
+name: Tests
+on:
+  push:
+    branches: [kodi]
+  pull_request:
+    branches: [kodi]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ["3.9", "3.13"]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s tests -t . -v
+      - name: start.bat wie per Doppelklick
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Kodi Modifier" | Out-Null
+          New-Item -ItemType File -Force "$env:LOCALAPPDATA\Kodi Modifier\ffmpeg-gefragt" | Out-Null
+          $p = Start-Process cmd -ArgumentList '/c','start.bat' -PassThru -RedirectStandardOutput out.txt
+          $ok = $false
+          foreach ($i in 1..40) {
+            try { $s = Invoke-RestMethod http://127.0.0.1:8788/api/state -TimeoutSec 2; $ok = $true; break } catch { Start-Sleep -Milliseconds 500 }
+          }
+          Get-Content out.txt
+          taskkill /T /F /PID $p.Id | Out-Null
+          if (-not $ok) { throw 'start.bat hat keinen Server gestartet' }
+          "Version $($s.capabilities.version) auf $($s.capabilities.system)"

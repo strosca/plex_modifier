@@ -14,6 +14,8 @@ from typing import Optional
 from . import layout as L
 from . import naming as N
 from .fixer import id_tag_for
+from .folders import Seen
+from .folders import status as folder_status
 from .ratings import LimitReached, RatingsError
 from .renames import RenameList
 from .tmdb import TmdbError
@@ -87,6 +89,7 @@ class Scanner:
         self.media = mediainfo
         self.tmdb = tmdb
         self.renames = RenameList(config.data_dir)
+        self.seen = Seen(config.data_dir)
         self.lock = threading.RLock()
         self.items: list[dict] = []
         self.by_id: dict[str, dict] = {}
@@ -189,8 +192,8 @@ class Scanner:
         empty: list[dict] = []
         if not roots:
             with self.lock:
-                self.status["error"] = (f"Keine Bibliothek gefunden – existiert „{self.config['media_root']}“? "
-                                        "Pfade in den Einstellungen prüfen.")
+                self.status["error"] = ("Kein Filmordner erreichbar. In den Einstellungen nachsehen, ob er stimmt "
+                                        "und die Platte angeschlossen ist." if self.config.configured_roots() else None)
         for lib in roots:
             excl = self.config.excluded_top_dirs(lib)
             self._walk(lib, lib, excl, items, empty)
@@ -215,6 +218,10 @@ class Scanner:
             self.by_id = {i["id"]: i for i in items}
             self.empty_dirs = empty
             self.duplicates = dups
+            counts = {str(r): 0 for r in roots}
+            for it in items:
+                counts[it["library"]] += 1
+            self.seen.update(counts)
             self.version += 1
             self.status.update(last_scan=time.time(), duration=round(time.time() - t0, 2),
                                progress=len(items), total=len(items), message="")
@@ -293,7 +300,7 @@ class Scanner:
 
         groups = self._group_videos(d, lib, videos)
         is_root = d == lib
-        rel_dir = "" if is_root else str(d.relative_to(lib))
+        rel_dir = "" if is_root else d.relative_to(lib).as_posix()
         parts = [] if is_root else list(d.relative_to(lib).parts)
         depth = len(parts)
         in_category = self.layout.is_category(parts)   # "A", "1990er": auch mit nur einem Film kein Filmordner
@@ -686,6 +693,11 @@ class Scanner:
                        for ext in {N.split_ext(f["name"])[1] for f in it["files"]} | {".mkv", ".mp4", ".avi"})
         except OSError:
             return False
+
+    def folders(self) -> list[dict]:
+        with self.lock:
+            items = list(self.items)
+        return folder_status(self.config, items, self.seen)
 
     def layout_stats(self, lay: L.Layout) -> dict:
         """Wie viele Filme passen schon zu diesem Format? (für die Vorschau in den Einstellungen)"""

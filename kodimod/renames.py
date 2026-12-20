@@ -73,7 +73,7 @@ def from_journal(journal: list) -> dict[str, dict]:
         for op in batch.get("ops") or []:
             if op.get("op") != "move":
                 continue
-            src, dst = str(op.get("src") or ""), str(op.get("dst") or "")
+            src, dst = os.path.normpath(str(op.get("src") or "")), os.path.normpath(str(op.get("dst") or ""))
             ext = N.split_ext(os.path.basename(dst))[1]
             if ext in SIDECAR_EXT:
                 continue
@@ -85,7 +85,7 @@ def from_journal(journal: list) -> dict[str, dict]:
                 films[dst] = f
                 by_file.update({p: dst for p in f["files"]})
                 continue
-            key = info.get("key") or os.path.dirname(dst)
+            key = os.path.normpath(info.get("key") or os.path.dirname(dst))
             old_key = by_file.pop(src, None)
             old = films.get(old_key) if old_key else None
             orig = (old["files"].pop(src, None) if old else None) or os.path.basename(src)
@@ -102,7 +102,7 @@ def from_journal(journal: list) -> dict[str, dict]:
 
 def build_export(journal: list, items: list, sure_match) -> dict:
     """rename.json erzeugen. items/sure_match liefern TMDB-ID und Laufzeit, soweit bekannt."""
-    by_dir = {i["dir_abs"] if i.get("owns_folder") else os.path.join(i["dir_abs"], N.split_ext(i["primary"])[0]): i
+    by_dir = {os.path.normpath(i["dir_abs"]) if i.get("owns_folder") else os.path.join(os.path.normpath(i["dir_abs"]), N.split_ext(i["primary"])[0]): i
               for i in items}
     entries = []
     for path, film in from_journal(journal).items():

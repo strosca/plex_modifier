@@ -7,12 +7,15 @@ import re
 import threading
 from pathlib import Path
 
+from . import system
+from .system import normalize_path
+
 DEFAULTS = {
-    "media_root": "/Medien",
+    "media_root": system.DEFAULT_ROOT,
     "libraries": [],            # leer = automatisch unter media_root erkennen
     "layout": "standard",       # Ablageformat, siehe layout.PRESETS, oder "custom"
     "layout_custom": "",        # Vorlage für "custom"
-    "bind": "0.0.0.0",
+    "bind": system.DEFAULT_BIND,
     "port": 8788,               # (Plex Modifier: 8787) belegt -> nächster freier Port
     "tmdb_api_key": "",         # v3-API-Key oder v4-Read-Access-Token
     "tmdb_language": "de-DE",
@@ -39,36 +42,9 @@ NON_MOVIE_DIR_RE = re.compile(
 )
 
 
-def normalize_path(p: str) -> str:
-    """Nutzereingaben säubern: Leerzeichen/Anführungszeichen, ~, fehlender führender Slash."""
-    p = str(p or "").strip().strip('"').strip("'").strip()
-    if not p:
-        return p
-    p = os.path.expanduser(p)
-    if os.name == "posix" and not p.startswith("/"):
-        p = "/" + p  # "mnt/medien/Filme" -> "/mnt/medien/Filme"
-    if len(p) > 1:
-        p = p.rstrip("/\\") or p
-    return p
-
-
-def _default_data_dir() -> Path:
-    env = os.environ.get("KODIMOD_DATA")
-    if env:
-        return Path(env)
-    sysdir = Path("/var/lib/kodi-modifier")
-    try:
-        sysdir.mkdir(parents=True, exist_ok=True)
-        if os.access(sysdir, os.W_OK):
-            return sysdir
-    except OSError:
-        pass
-    return Path.home() / ".local" / "share" / "kodi-modifier"
-
-
 class Config:
     def __init__(self) -> None:
-        self.data_dir = _default_data_dir()
+        self.data_dir = system.data_dir()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.path = Path(os.environ.get("KODIMOD_CONFIG", str(self.data_dir / "config.json")))
         self._lock = threading.Lock()
@@ -136,11 +112,17 @@ class Config:
         return out
 
     # ------------------------------------------------------------------ Bibliotheken
+    def configured_roots(self) -> list[Path]:
+        """Alle Filmordner, auch solche auf gerade nicht angeschlossenen Platten."""
+        return [Path(p) for p in self.values.get("libraries") or [] if p] or self.library_roots()
+
     def library_roots(self) -> list[Path]:
-        """Liefert die Film-Bibliotheksordner (konfiguriert oder automatisch erkannt)."""
+        """Liefert die erreichbaren Filmordner (konfiguriert oder automatisch erkannt)."""
         libs = [Path(p) for p in self.values.get("libraries") or [] if p]
         if libs:
             return [p for p in libs if p.is_dir()]
+        if not self["media_root"]:
+            return []
         root = Path(self["media_root"])
         if not root.is_dir():
             return []

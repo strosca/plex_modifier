@@ -14,6 +14,7 @@ from typing import Optional
 
 from . import layout as L
 from . import naming as N
+from . import system
 
 
 class PlanError(Exception):
@@ -397,11 +398,11 @@ class Fixer:
         if dst.exists() and _same_file(src, dst):
             # nur Groß-/Kleinschreibung (case-insensitive FS): über Zwischenname
             tmp = src.with_name(src.name + ".kodimod-tmp")
-            os.rename(src, tmp)
-            os.rename(tmp, dst)
+            system.rename(src, tmp)
+            system.rename(tmp, dst)
             return
         try:
-            os.rename(src, dst)
+            system.rename(src, dst)
         except OSError as exc:
             if exc.errno == errno.EXDEV:
                 shutil.move(str(src), str(dst))

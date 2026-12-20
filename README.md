@@ -49,36 +49,58 @@ Platzhalter: `{titel}` `{original}` `{jahr}` `{edition}` `{id}` `{aufloesung}` `
 
 In Kodi gehört zur Filmquelle die Option „Movies are in separate folders that match the movie title“: an, wenn jeder Film einen eigenen Ordner hat, sonst aus.
 
-## Installation (Debian/Ubuntu)
+## Starten
+
+Das Programm erkennt selbst, ob es unter Windows oder Linux läuft, und richtet sich danach. Es läuft am besten auf dem Gerät, an dem die Platten hängen. Kodi darf woanders laufen.
+
+### Windows
+
+1. Oben auf GitHub den Branch `kodi` wählen, *Code → Download ZIP*, und die Datei **entpacken** (oder `git clone -b kodi https://github.com/strosca/plex_modifier kodi-modifier`).
+2. **`start.bat`** doppelklicken. Warnt Windows, auf *Weitere Informationen → Trotzdem ausführen*.
+3. Fehlen Python oder ffmpeg, bietet das Skript die Installation an. Danach öffnet sich der Browser.
+
+Das schwarze Fenster offen lassen, solange du das Programm benutzt. Es ist nur vom Laptop selbst aus erreichbar. Einstellungen und Verlauf liegen in `%LOCALAPPDATA%\Kodi Modifier`.
+
+### Linux und Raspberry Pi OS
+
+Zum Ausprobieren oder für gelegentliche Nutzung:
 
 ```bash
 git clone -b kodi https://github.com/strosca/plex_modifier kodi-modifier && cd kodi-modifier
-sudo bash install.sh                 # fragt nach dem Filmordner, Port 8788
-# oder z.B.:
-sudo bash install.sh --root /srv/Medien --port 9000 --user kodi
+python3 start.py
 ```
 
-Der Installer macht Folgendes:
-- Er kopiert das Programm nach `/opt/kodi-modifier` und legt die Daten in `/var/lib/kodi-modifier` ab.
-- Er richtet den systemd-Dienst `kodi-modifier` ein. Der Dienst läuft standardmäßig als **Besitzer des Filmordners**, damit er umbenennen darf.
-- Er fragt, ob `ffmpeg` installiert werden soll.
-- Am Ende zeigt er die Adresse an, z.B. `http://192.168.1.10:8788/`. Ist der Port belegt, nimmt der Dienst automatisch den nächsten freien.
+Als Dauerdienst, der beim Hochfahren startet und im ganzen Heimnetz erreichbar ist:
 
-Für ein Update: `git pull`, dann `sudo bash install.sh` erneut aufrufen. Die Konfiguration bleibt erhalten.
-Zum Entfernen: `sudo bash uninstall.sh` (mit `--purge` werden auch Konfiguration und Verlauf gelöscht).
+```bash
+sudo bash install.sh                 # fragt nach dem Filmordner, Port 8788
+sudo bash install.sh --root /srv/Medien --port 9000 --user kodi   # oder mit Angaben
+```
+
+Der Installer kopiert das Programm nach `/opt/kodi-modifier`, legt die Daten in `/var/lib/kodi-modifier` ab und richtet den systemd-Dienst `kodi-modifier` ein. Der Dienst läuft standardmäßig als **Besitzer des Filmordners**, damit er umbenennen darf. Für ein Update `git pull` und den Installer erneut aufrufen, zum Entfernen `sudo bash uninstall.sh` (`--purge` löscht auch Konfiguration und Verlauf).
 
 ```bash
 journalctl -u kodi-modifier -f          # Logs
 sudo systemctl restart kodi-modifier    # Neustart
 ```
 
-Das Tool braucht nur **Python 3.9+** aus der Standardbibliothek. `ffmpeg` ist optional und liefert Auflösung, Laufzeit, eingebettete Titel und Standbilder.
+Auf reinen Kodi-Systemen wie LibreELEC gibt es kein `apt`, dort funktioniert der Installer nicht.
 
-### Ohne Installation testen
+### Umzug auf ein anderes Gerät
 
-```bash
-KODIMOD_ROOT=/Medien KODIMOD_DATA=./data python3 -m kodimod
-```
+Die sauberen Namen stecken in den Dateien. Platten umstecken, Programm dort starten, Filmordner und TMDB-Key neu eintragen. Nur der Verlauf zum Rückgängigmachen zieht nicht mit um.
+
+## Filmordner auf mehreren Platten
+
+Unter ⚙ → *Filmordner* beliebig viele Ordner hinzufügen, pro Platte einen. Wählst du ein ganzes Laufwerk und darin liegt ein Ordner wie `Filme`, wird nur dieser genommen.
+
+- Duplikate werden über alle Platten hinweg gefunden, mit Angabe, wo welche Kopie liegt.
+- Beim Umbenennen bleibt jeder Film auf seiner Platte, auch der Papierkorb liegt dort.
+- Fehlt eine Platte, erscheint eine Warnung. Kodis Bibliothek wird dann nicht bereinigt, sonst würde Kodi die Filme darauf vergessen.
+
+## Selbst erweitern
+
+Das Programm braucht nur **Python 3.9+**, keine Pakete, keinen Build-Schritt. Code ändern, Fenster schließen, neu starten. Alles, was sich zwischen Windows und Linux unterscheidet, steht in `kodimod/system.py`. GitHub führt die Tests bei jedem Push auf beiden Systemen aus. `ffmpeg` ist optional und liefert Auflösung, Laufzeit, eingebettete Titel und Standbilder.
 
 ## Verbindung zu Kodi (optional)
 
@@ -88,12 +110,12 @@ In Kodi unter *Einstellungen → Dienste → Steuerung* die Steuerung über HTTP
 
 ## Konfiguration
 
-Fast alles lässt sich in der Weboberfläche unter ⚙ einstellen. Gespeichert wird in `/var/lib/kodi-modifier/config.json`.
+Fast alles lässt sich in der Weboberfläche unter ⚙ einstellen. Gespeichert wird in `config.json` im Datenordner (Linux-Dienst: `/var/lib/kodi-modifier`, Windows: `%LOCALAPPDATA%\Kodi Modifier`).
 
 | Einstellung | Bedeutung |
 |---|---|
-| `media_root` | Hauptordner. Unterordner mit „Film“, „Movie“ oder „Kino“ im Namen werden als Filmbibliothek erkannt, Serien- und Musikordner übersprungen. Ohne solche Unterordner gilt `media_root` selbst als Filmbibliothek. |
-| `libraries` | Optional: Filmbibliotheken explizit angeben. |
+| `libraries` | Die Filmordner aus den Einstellungen. |
+| `media_root` | Vom Linux-Installer gesetzter Hauptordner, gilt nur ohne eigene Filmordner. Unterordner mit „Film“, „Movie“ oder „Kino“ im Namen werden als Filmbibliothek erkannt, Serien- und Musikordner übersprungen. Ohne solche Unterordner gilt `media_root` selbst als Filmbibliothek. |
 | `layout`, `layout_custom` | Ablageformat: `standard`, `letter`, `decade`, `flat` oder `custom` mit eigener Vorlage. |
 | `tmdb_api_key` | Kostenloser [TMDB-Key](https://www.themoviedb.org/settings/api), als v3-Key oder v4-Token. Ohne Key funktioniert alles außer der Online-Suche und den Postern. |
 | `tmdb_language` / `title_language` | Bestimmt, welcher Titel in den Namen kommt: der deutsche TMDB-Titel, der Originaltitel oder der Titel aus dem Dateinamen. |
@@ -101,7 +123,7 @@ Fast alles lässt sich in der Weboberfläche unter ⚙ einstellen. Gespeichert w
 | `kodi_url`, `kodi_user`, `kodi_password` | Zugang zu Kodi für das automatische Einlesen. |
 | `kodi_clean` | Vor dem Einlesen die Kodi-Bibliothek bereinigen. |
 | `auth_user`, `auth_password` | Basic-Auth für die Weboberfläche. |
-| `port`, `bind` | Netzwerk. Wird erst nach einem Neustart wirksam. |
+| `port`, `bind` | Netzwerk, wirkt nach einem Neustart. `bind` ist unter Windows `127.0.0.1` (nur dieser Rechner), mit `0.0.0.0` im ganzen Netz erreichbar. |
 
 Umgebungsvariablen haben Vorrang: `KODIMOD_ROOT`, `KODIMOD_PORT`, `KODIMOD_BIND`, `KODIMOD_DATA`, `TMDB_API_KEY`, `KODI_URL`, `KODI_USER`, `KODI_PASSWORD`.
 
@@ -116,6 +138,9 @@ python3 -m unittest discover -s tests -t .
 ## Aufbau
 
 ```
+start.py, start.bat   Start unter Windows und Linux
+kodimod/system.py     Unterschiede zwischen Windows und Linux
+kodimod/folders.py    Filmordner auf mehreren Platten
 kodimod/naming.py     Namen parsen (Titel/Jahr/Edition/Teile)
 kodimod/layout.py     Ablageformat: Pfade bauen, prüfen, wiedererkennen
 kodimod/scanner.py    Bibliothek durchsuchen, Probleme und Duplikate erkennen, Vorschläge
