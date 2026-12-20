@@ -60,10 +60,15 @@ class Fixer:
             return []
 
     def _save_journal(self, j: list) -> None:
-        j = j[-300:]
+        j = j[-5000:]  # Grundlage für den Export der Umbenennungen, daher großzügig
         tmp = self.journal_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(j, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, self.journal_path)
+
+    def journal(self) -> list:
+        """Alle Aktionen, älteste zuerst."""
+        with self.lock:
+            return self._load_journal()
 
     def history(self) -> list:
         return list(reversed(self._load_journal()))

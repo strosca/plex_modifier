@@ -13,6 +13,7 @@ from typing import Optional
 
 from . import naming as N
 from .ratings import LimitReached, RatingsError
+from .renames import RenameList
 from .tmdb import TmdbError
 
 SYSTEM_DIRS = {"@eadir", "$recycle.bin", "lost+found", "system volume information", ".trash",
@@ -79,6 +80,7 @@ class Scanner:
         self.config = config
         self.media = mediainfo
         self.tmdb = tmdb
+        self.renames = RenameList(config.data_dir)
         self.lock = threading.RLock()
         self.items: list[dict] = []
         self.by_id: dict[str, dict] = {}
@@ -551,8 +553,84 @@ class Scanner:
         it["needs_fix"] = any(i["severity"] in ("error", "warn") and i["code"] != "duplicate"
                               for i in it["issues"])
 
+    def _id_tag(self, sugg: dict) -> Optional[str]:
+        mode = self.config["folder_id_tag"]
+        if mode == "tmdb" and sugg.get("tmdb_id"):
+            return f"tmdb-{sugg['tmdb_id']}"
+        if mode == "imdb" and sugg.get("imdb_id"):
+            return f"imdb-{sugg['imdb_id']}"
+        return None
+
+    @staticmethod
+    def _same_film(hit: dict, m: dict) -> bool:
+        """Meinen Listeneintrag und TMDB-Treffer denselben Film?"""
+        if hit.get("tmdb_id") and m.get("id"):
+            return int(hit["tmdb_id"]) == int(m["id"])
+        if not m.get("year") or abs(hit["year"] - m["year"]) > 1:
+            return False
+        return max(N.similarity(hit["title"], m.get("title") or ""),
+                   N.similarity(hit["title"], m.get("original_title") or "")) >= 0.88
+
+    def _list_suggestion(self, it: dict, base: Optional[dict]) -> Optional[dict]:
+        """Vorschlag aus der importierten Liste, abgeglichen mit TMDB.
+
+        tmdb_state: "ok" bestätigt · "dispute" TMDB nennt einen anderen Film · "none" kein klarer
+        Treffer · "pending" Abgleich läuft noch · "off" kein TMDB-Key
+        """
+        hit = self.renames.lookup(it)
+        if not hit:
+            return None
+        m = it.get("match")
+        same = None
+        if m and m.get("ambiguous"):
+            same = next((a for a in m["ambiguous"] if self._same_film(hit, a)), None)
+        elif m and self._same_film(hit, m):
+            same = m
+        if same:
+            state = "ok"
+        elif base and base["source"] == "tmdb":
+            state = "dispute"
+        elif m or it.get("match_failed"):
+            state = "none"
+        else:
+            state = "pending" if self.tmdb.enabled else "off"
+        title = hit["title"]
+        if same and self.config["title_language"] == "original":
+            title = same.get("original_title") or title
+        sugg = {"title": title, "year": hit["year"], "edition": hit["edition"],
+                "tmdb_id": same["id"] if same else hit["tmdb_id"],
+                "imdb_id": same.get("imdb_id") if same else None,
+                "source": "list", "confidence": 0.98 if same else 0.9,
+                "list_via": hit["via"], "list_old": hit["old"], "list_runtime": hit["runtime"],
+                "list_minutes": round(hit["seconds"] / 60) if hit["seconds"] else None,
+                "file_minutes": round(it["duration"] / 60) if it.get("duration") else None,
+                "tmdb_state": state}
+        if state in ("dispute", "pending") or hit["runtime"] == "other":
+            sugg["confidence"] = 0.7  # nur nach Prüfung übernehmen
+        if state == "dispute":
+            sugg["alt"] = dict(base, folder=N.build_folder_name(base["title"], base["year"], base.get("edition"),
+                                                                self._id_tag(base)))
+        return sugg
+
+    def refresh_suggestions(self) -> None:
+        """Nach Import/Entfernen der Liste: alle Vorschläge neu berechnen."""
+        with self.lock:
+            for it in self.items:
+                it["suggestion"] = self.suggest(it)
+            self.duplicates = self._find_duplicates(self.items)
+            self.version += 1
+
+    def renames_info(self) -> Optional[dict]:
+        with self.lock:
+            if not self.renames.active:
+                return None
+            hits = [i["suggestion"] for i in self.items
+                    if i["needs_fix"] and (i.get("suggestion") or {}).get("source") == "list"]
+            return dict(self.renames.meta, matched=len(hits),
+                        disputed=sum(1 for s in hits if s["tmdb_state"] == "dispute"))
+
     def suggest(self, it: dict) -> Optional[dict]:
-        """Vorschlag für den Plex-konformen Namen (aus TMDB oder dem Dateinamen)."""
+        """Vorschlag für den Plex-konformen Namen (aus der Liste, TMDB oder dem Dateinamen)."""
         p = it["parsed"]
         m = it.get("match")
         lang_mode = self.config["title_language"]
@@ -575,14 +653,10 @@ class Scanner:
             sugg = {"title": p["title"], "year": p["year"], "edition": p.get("edition"),
                     "tmdb_id": p.get("tmdb"), "imdb_id": p.get("imdb"), "source": "name",
                     "confidence": 0.85 if not it["file_parse"]["junk"] or it["owns_folder"] else 0.8}
+        sugg = self._list_suggestion(it, sugg) or sugg
         if not sugg:
             return None
-        id_tag = None
-        mode = self.config["folder_id_tag"]
-        if mode == "tmdb" and sugg.get("tmdb_id"):
-            id_tag = f"tmdb-{sugg['tmdb_id']}"
-        elif mode == "imdb" and sugg.get("imdb_id"):
-            id_tag = f"imdb-{sugg['imdb_id']}"
+        id_tag = self._id_tag(sugg)
         sugg["folder"] = N.build_folder_name(sugg["title"], sugg["year"], sugg.get("edition"), id_tag)
         sugg["id_tag"] = id_tag
         sugg["auto_ok"] = sugg["confidence"] >= 0.8

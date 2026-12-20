@@ -29,6 +29,11 @@ Ein Web-Tool für den eigenen Server. Es durchsucht deine Plex-Filmbibliothek (S
   - Abgeschnittene Titel findet die TMDB-Suche über Präfix-Treffer und den Laufzeitvergleich mit der Datei.
   - Untertitel (`.srt/.ass/.vtt/.ttml`) wandern mit und bekommen das Kürzel `.de`.
   - Serienfolgen (`Folge 12`, `S01/E02`) werden markiert und nicht automatisch umbenannt.
+- **Umbenennungsliste (`rename.json`)**: Wer dieselben Filme noch unter den alten Namen hat, kann deine Arbeit übernehmen.
+  - *Verlauf → Exportieren* schreibt alle Umbenennungen aus dem Verlauf in eine Datei: alter Name, Titel, Jahr, Edition, dazu TMDB-ID und Laufzeit, soweit bekannt. Pfade stehen nicht drin.
+  - *Verlauf → Datei auswählen* oder *Probleme → Liste importieren* liest so eine Datei ein. Umbenannt wird dabei nichts, es entstehen nur Vorschläge mit der Markierung „Aus Liste“. Alle anderen Filme laufen wie gewohnt über TMDB und Dateinamen.
+  - Erkannt wird am alten Datei- oder Ordnernamen, Endung und Größe sind egal (auch neu kodierte Filme). Allerweltsnamen wie `title_t00` zählen nur, wenn auch die Laufzeit passt.
+  - Nennt TMDB einen anderen Film, erscheint eine Warnung mit beiden Möglichkeiten. Der Auto-Fix wählt solche Filme nie von selbst aus.
 - **Sicherheit**:
   - Vorhandene Dateien werden nie überschrieben, und es wird nichts außerhalb der Bibliothek angefasst.
   - Jede Aktion landet im Verlauf und lässt sich **rückgängig machen**.
@@ -100,5 +105,6 @@ plexmod/fixer.py      Umbenennungsplan, sichere Ausführung, Journal/Undo, Papie
 plexmod/tmdb.py       TMDB-Client mit Cache
 plexmod/mediainfo.py  ffprobe/ffmpeg (Mediainfos, Standbilder) mit Cache
 plexmod/server.py     HTTP-Server + JSON-API
+plexmod/renames.py    rename.json exportieren, importieren, alte Namen erkennen
 static/               Weboberfläche (HTML/CSS/JS ohne Build-Schritt)
 ```

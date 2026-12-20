@@ -24,6 +24,7 @@ from .fixer import Fixer, PlanError
 from .mediainfo import MediaInfo
 from .plex import PlexError, refresh_movie_sections
 from .ratings import Ratings
+from .renames import RenameListError, build_export
 from .scanner import Scanner
 from .tmdb import Tmdb, TmdbError
 
@@ -113,7 +114,9 @@ class App:
                 targets[key] = it["id"]
                 entry.update(status="ready" if s.get("auto_ok") else "check",
                              to=target["folder"], ops=len(plan["ops"]),
-                             reason="" if s.get("auto_ok") else "Unsicherer Treffer – bitte prüfen")
+                             reason="" if s.get("auto_ok") else
+                             f"Liste und TMDB sind sich uneinig. TMDB schlägt vor: {s['alt']['folder']}" if s.get("alt")
+                             else "Unsicherer Treffer – bitte prüfen")
             props.append(entry)
         order = {"ready": 0, "check": 1, "conflict": 2, "manual": 3}
         props.sort(key=lambda p: (order[p["status"]], p["from"].lower()))
@@ -157,7 +160,7 @@ def api_state(app: App, req, q, body):
     with sc.lock:
         items = [sc.summary(i) for i in sc.items]
         return {"version": sc.version, "status": dict(sc.status), "stats": sc.stats(), "items": items,
-                "duplicates": sc.duplicates, "empty_dirs": sc.empty_dirs,
+                "duplicates": sc.duplicates, "empty_dirs": sc.empty_dirs, "renames": sc.renames_info(),
                 "capabilities": app.capabilities(), "media_pending": app.media.pending(), "media": app.media.progress()}
 
 
@@ -358,6 +361,30 @@ def api_history(app: App, req, q, body):
     return {"history": app.fixer.history()[:100]}
 
 
+@route("GET", r"/api/renames/export")
+def api_renames_export(app: App, req, q, body):
+    """rename.json: alte Namen -> Titel/Jahr, aus dem Verlauf."""
+    with app.scanner.lock:
+        return build_export(app.fixer.journal(), app.scanner.items, app.scanner._sure_match)
+
+
+@route("POST", r"/api/renames/import")
+def api_renames_import(app: App, req, q, body):
+    try:
+        skipped = app.scanner.renames.load(body.get("data"), body.get("name"))
+    except RenameListError as exc:
+        raise ApiError(400, str(exc)) from exc
+    app.scanner.refresh_suggestions()
+    return dict(app.scanner.renames_info(), skipped=skipped)
+
+
+@route("POST", r"/api/renames/clear")
+def api_renames_clear(app: App, req, q, body):
+    app.scanner.renames.clear()
+    app.scanner.refresh_suggestions()
+    return {"ok": True}
+
+
 @route("POST", r"/api/undo")
 def api_undo(app: App, req, q, body):
     try:
@@ -497,7 +524,7 @@ class Handler(BaseHTTPRequestHandler):
             if "application/json" not in self.headers.get("Content-Type", ""):
                 return self._json(415, {"error": "JSON erwartet"})
             length = int(self.headers.get("Content-Length") or 0)
-            if length > 2_000_000:
+            if length > (20_000_000 if path == "/api/renames/import" else 2_000_000):
                 return self._json(413, {"error": "Anfrage zu groß"})
             try:
                 body = json.loads(self.rfile.read(length) or b"{}")

@@ -44,6 +44,8 @@ const I = {
   check: '<svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>',
   undo: '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>',
   ext: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>',
+  up: '<svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>',
+  down: '<svg viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></svg>',
   film: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4"/></svg>',
 };
 
@@ -96,7 +98,7 @@ async function loadState() {
   const d = await api("/api/state");
   S.items = d.items; S.byId = Object.fromEntries(d.items.map((i) => [i.id, i]));
   S.stats = d.stats; S.dups = d.duplicates; S.empty = d.empty_dirs; S.caps = d.capabilities;
-  S.status = d.status; S.version = d.version; S.media = d.media || {};
+  S.status = d.status; S.version = d.version; S.media = d.media || {}; S.renames = d.renames || null;
   render();
 }
 
@@ -317,15 +319,23 @@ function renderLibraryResults() {
 /* ---------------- Probleme */
 function renderProblems(main) {
   const fix = S.items.filter((i) => i.needs_fix);
-  const shown = fix.filter((i) => S.pfilter === "all" || (S.pfilter === "unclear" ? !i.suggestion : i.status === S.pfilter))
+  const fromList = fix.filter((i) => i.suggestion && i.suggestion.source === "list");
+  const disputed = fromList.filter(isDisputed);
+  if ((S.pfilter === "list" && !S.renames) || (S.pfilter === "dispute" && !disputed.length)) S.pfilter = "all";
+  const match = { all: () => true, unclear: (i) => !i.suggestion, list: (i) => fromList.includes(i), dispute: isDisputed };
+  const shown = fix.filter(match[S.pfilter] || ((i) => i.status === S.pfilter))
     .sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || (a.title || "").localeCompare(b.title || "", "de"));
   const info = S.items.filter((i) => !i.needs_fix && i.status === "info");
   const ready = fix.filter((i) => i.suggestion && i.suggestion.auto_ok && !i.suggestion.conflict).length;
   const chips = [["all", `Alle (${fix.length})`], ["error", "Fehler"], ["warn", "Warnungen"], ["unclear", `Unklar (${fix.filter((i) => !i.suggestion).length})`]];
 
+  if (S.renames) chips.push(["list", `Aus Liste (${fromList.length})`]);
+  if (disputed.length) chips.push(["dispute", `Widerspruch (${disputed.length})`]);
+
   let html = `<div class="toolbar">
     <div class="chips">${chips.map(([k, l]) => `<button class="chip ${S.pfilter === k ? "active" : ""}" data-pf="${k}">${l}</button>`).join("")}</div>
     <div class="spacer"></div>
+    ${fix.length && !S.renames ? `<button class="btn ghost" id="pf-import" title="rename.json von jemandem, der dieselben Filme schon benannt hat">${I.up}<span>Liste importieren</span></button>` : ""}
     ${ready ? `<button class="btn primary" id="pf-auto">${I.wand}<span>${ready} automatisch korrigieren …</span></button>` : ""}
   </div>`;
 
@@ -348,8 +358,11 @@ function renderProblems(main) {
       <div class="plist">${info.map(problemRow).join("")}</div>`;
   }
   main.innerHTML = html;
+  const chipRow = $(".chips", main), act = $(".chip.active", chipRow);   // am Handy scrollt die Filterzeile seitlich
+  if (act) chipRow.scrollLeft = act.offsetLeft - chipRow.offsetLeft - 40;
   $$("[data-pf]", main).forEach((c) => c.onclick = () => { S.pfilter = c.dataset.pf; renderProblems(main); });
-  const af = $("#pf-auto", main); if (af) af.onclick = openAutofix;
+  const af = $("#pf-auto", main); if (af) af.onclick = () => openAutofix();
+  const pi = $("#pf-import", main); if (pi) pi.onclick = importRenames;
   const et = $("#empty-trash", main);
   if (et) et.onclick = async () => {
     const ids = $$(".ecb:checked", main).map((c) => c.value);
@@ -366,13 +379,24 @@ function renderProblems(main) {
     row.querySelector(".p-edit").onclick = () => openIdentify(id);
     const q = row.querySelector(".p-quick");
     if (q) q.onclick = () => quickApply(id, q);
+    row.querySelectorAll(".p-src").forEach((b) => b.onclick = () => quickApply(id, b, b.dataset.src === "tmdb"));
     row.querySelectorAll(".p-pick").forEach((b) => b.onclick = () => pickMatch(id, b));
     row.querySelector(".p-trash").onclick = () => trashItem(id);
   });
 }
 
+/* Importierte Liste und TMDB nennen verschiedene Filme */
+const isDisputed = (it) => !!(it.suggestion && it.suggestion.tmdb_state === "dispute");
+
 /* Begründung eines Vorschlags: Quelle, Sicherheit, Jahr, Laufzeit */
 function whyTags(sg) {
+  if (sg.source === "list") {
+    const st = { ok: ["ok", "TMDB bestätigt"], dispute: ["warn", "TMDB widerspricht"], none: ["", "TMDB: kein klarer Treffer"], pending: ["", "TMDB-Abgleich läuft"] }[sg.tmdb_state];
+    return `<span class="tag info" title="${esc(`${sg.list_via} in der importierten Liste: ${sg.list_old}`)}">Aus Liste</span>`
+      + (st ? `<span class="tag ${st[0]}">${st[1]}</span>` : "")
+      + (sg.list_runtime === "same" ? `<span class="tag ok">⏱ Laufzeit passt</span>`
+        : sg.list_runtime === "other" ? `<span class="tag warn">⏱ Datei ${sg.file_minutes} / Liste ${sg.list_minutes} min</span>` : "");
+  }
   if (sg.source !== "tmdb") return `<span class="tag">aus dem Dateinamen</span>`;
   const out = [`<span class="tag ${sg.confidence >= 0.9 ? "ok" : "warn"}">TMDB ${Math.round(sg.confidence * 100)} %</span>`];
   out.push(sg.year_from_name ? `<span class="tag ok">Jahr aus Name bestätigt</span>` : `<span class="tag">Jahr von TMDB</span>`);
@@ -385,6 +409,17 @@ function whyTags(sg) {
   return out.join("");
 }
 
+/* Liste gegen TMDB: beide nebeneinander zur Wahl, nichts ist vorausgewählt */
+function disputePicker(s) {
+  const a = s.alt;
+  const file = s.file_minutes ? ` Deine Datei: ${s.file_minutes} min.` : "";
+  return `<span class="note warn">Liste und TMDB nennen verschiedene Filme.${file}</span>
+    <span class="srcpick">
+      <button class="btn small p-src" data-src="list"><small>Liste${s.list_minutes ? ` · ${s.list_minutes} min` : ""}</small>${esc(s.folder)}</button>
+      <button class="btn small p-src" data-src="tmdb"><small>TMDB ${Math.round(a.confidence * 100)} %${a.tmdb_runtime ? ` · ${a.tmdb_runtime} min` : ""}</small>${esc(a.folder)}</button>
+    </span>`;
+}
+
 function problemRow(it) {
   const cur = it.dir ? `${it.dir}/${it.primary}` : it.primary;
   const s = it.suggestion;
@@ -395,12 +430,13 @@ function problemRow(it) {
         ${it.year ? `<span class="dim">${it.year}</span>` : ""}<div class="tags">${issueTags(it.issues)}</div></div>
       <div class="rename"><span class="from">${esc(cur)}</span>
         ${s && s.conflict ? `<span class="note warn">„${esc(s.folder)}“ existiert bereits – vermutlich ein Duplikat. <a href="#duplicates">Duplikate prüfen</a></span>`
+          : s && it.needs_fix && isDisputed(it) ? disputePicker(s)
           : s ? `<span class="to">${esc(s.folder)}/</span><span class="tags" style="margin-top:4px">${whyTags(s)}</span>`
           : it.ambiguous ? ambiguousPicker(it)
           : `<span class="note">Kein sicherer Vorschlag – bitte identifizieren.</span>`}</div>
     </div>
     <div class="acts">
-      ${s && !s.conflict && it.needs_fix ? `<button class="btn small p-quick" title="${s.source === "tmdb" ? `TMDB-Treffer (${Math.round(s.confidence * 100)} %)` : "Aus dem Dateinamen abgeleitet"}">${I.check} Übernehmen</button>` : ""}
+      ${s && !s.conflict && it.needs_fix && !isDisputed(it) ? `<button class="btn small p-quick" title="${s.source === "list" ? "Aus der importierten Liste" : s.source === "tmdb" ? `TMDB-Treffer (${Math.round(s.confidence * 100)} %)` : "Aus dem Dateinamen abgeleitet"}">${I.check} Übernehmen</button>` : ""}
       <button class="btn small ${s ? "ghost" : "primary"} p-edit">${I.edit} ${s ? "Anpassen" : "Identifizieren"}</button>
       <button class="btn small danger icon p-trash" title="In den Papierkorb (rückgängig machbar)" aria-label="In den Papierkorb">${I.trash}</button>
     </div></div>`;
@@ -446,9 +482,9 @@ async function pickMatch(id, btn) {
   } catch (e) { toast(e.message, "err"); btn.disabled = false; }
 }
 
-async function quickApply(id, btn) {
+async function quickApply(id, btn, useAlt = false) {
   const it = S.byId[id];
-  const s = it && it.suggestion;
+  const s = it && it.suggestion && (useAlt ? it.suggestion.alt : it.suggestion);
   if (!s) return;
   btn.disabled = true;
   try {
@@ -503,6 +539,60 @@ async function trashItem(id) {
   } catch (e) { toast(e.message, "err"); }
 }
 
+/* ---------------- Umbenennungsliste (rename.json) */
+async function exportRenames() {
+  let d;
+  try { d = await api("/api/renames/export"); } catch (e) { toast(e.message, "err"); return; }
+  if (!d.entries.length) { toast("Im Verlauf stehen noch keine Umbenennungen", "err"); return; }
+  const file = new File([JSON.stringify(d, null, 1)], "rename.json", { type: "application/json" });
+  // iPhone/iPad: Teilen-Menü (Dateien, AirDrop, Nachrichten); sonst normaler Download
+  if (matchMedia("(pointer: coarse)").matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === "AbortError") return; }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file); a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  toast(`${d.entries.length} Umbenennung(en) exportiert`, "ok");
+}
+
+function importRenames() {
+  const inp = document.createElement("input");
+  inp.type = "file"; inp.accept = ".json,application/json"; inp.hidden = true;
+  inp.onchange = async () => {
+    const f = inp.files[0]; inp.remove();
+    if (!f) return;
+    try {
+      let data;
+      try { data = JSON.parse(await f.text()); } catch (_) { throw new Error("Die Datei ist kein gültiges JSON."); }
+      const r = await api("/api/renames/import", { name: f.name, data });
+      toast(`${r.entries} Filme in der Liste, ${r.matched} davon hier erkannt` + (r.disputed ? `, ${r.disputed} mit Widerspruch zu TMDB` : "")
+        + (r.skipped ? ` (${r.skipped} unbrauchbare Einträge ausgelassen)` : ""), r.matched ? "ok" : "");
+      await loadState();
+      if (r.matched) { S.pfilter = "list"; go("problems"); } else go(S.view);
+    } catch (e) { toast(e.message, "err"); }
+  };
+  document.body.appendChild(inp); inp.click();
+}
+
+async function clearRenames() {
+  if (!confirm("Importierte Liste entfernen?\n\nBereits umbenannte Filme bleiben umbenannt, nur die Vorschläge aus der Liste verschwinden.")) return;
+  try { await api("/api/renames/clear", {}); await loadState(); toast("Liste entfernt", "ok"); } catch (e) { toast(e.message, "err"); }
+}
+
+function renamesCard() {
+  const r = S.renames;
+  return `<div class="section-h"><h2>Umbenennungsliste</h2></div>
+    <div class="dgroup rlist">
+      <div><div><b>Weitergeben</b><div class="muted">Deine bisherigen Umbenennungen als rename.json. Enthält nur Namen, keine Pfade.</div></div>
+        <div class="acts"><button class="btn small" id="rn-export">${I.down} Exportieren</button></div></div>
+      ${r ? `<div><div><b>Importiert: ${esc(r.name)}</b><div class="muted">${fmtDate(r.imported)} · ${r.entries} Filme · ${r.matched} offene hier erkannt${r.disputed ? ` · ${r.disputed} mit Widerspruch zu TMDB` : ""}</div></div>
+        <div class="acts">${r.matched ? `<button class="btn small" id="rn-show">Anzeigen</button>` : ""}<button class="btn small ghost" id="rn-import">Ersetzen</button><button class="btn small danger" id="rn-clear">Entfernen</button></div></div>`
+      : `<div><div><b>Importieren</b><div class="muted">rename.json von jemandem, der dieselben Filme schon benannt hat. Du bekommst nur Vorschläge, umbenannt wird noch nichts.</div></div>
+        <div class="acts"><button class="btn small" id="rn-import">${I.up} Datei auswählen</button></div></div>`}
+    </div>`;
+}
+
 /* ---------------- Verlauf */
 async function renderHistory(main) {
   main.innerHTML = `<div class="empty-state">Lade …</div>`;
@@ -513,6 +603,7 @@ async function renderHistory(main) {
   let html = `<div class="section-h"><h2>Papierkorb</h2><span class="muted">${tfiles} Datei(en) · ${fmtSize(tsize)}</span><div class="spacer"></div>
     ${S.caps.plex ? `<button class="btn small" id="plex-refresh">Plex aktualisieren</button>` : ""}
     <button class="btn small danger" id="trash-empty" ${tfiles ? "" : "disabled"}>${I.trash} Endgültig leeren</button></div>`;
+  html += renamesCard();
   html += `<div class="section-h"><h2>Änderungsverlauf</h2></div>`;
   if (!hist.history.length) html += `<div class="empty-state"><h3>Noch keine Änderungen</h3></div>`;
   html += `<div class="plist">${hist.history.map((b) => `<div class="dgroup" style="margin:0">
@@ -527,6 +618,10 @@ async function renderHistory(main) {
   main.innerHTML = html;
   $$("[data-toggle]", main).forEach((b) => b.onclick = () => { const p = b.closest(".dgroup").querySelector(".plan"); p.style.display = p.style.display === "none" ? "" : "none"; });
   $$("[data-undo]", main).forEach((b) => b.onclick = async () => { b.disabled = true; await undo(b.dataset.undo); renderHistory(main); });
+  $("#rn-export", main).onclick = exportRenames;
+  $("#rn-import", main).onclick = importRenames;
+  if ($("#rn-show", main)) $("#rn-show", main).onclick = () => { S.pfilter = "list"; go("problems"); };
+  if ($("#rn-clear", main)) $("#rn-clear", main).onclick = clearRenames;
   const te = $("#trash-empty", main);
   if (te) te.onclick = async () => {
     const v = prompt(`Papierkorb (${fmtSize(tsize)}) endgültig löschen? Das kann NICHT rückgängig gemacht werden.\n\nZum Bestätigen LEEREN eingeben:`);
@@ -569,6 +664,7 @@ async function openDetail(id) {
   try { d = await api(`/api/item/${id}`); } catch (e) { $("#drawer-body").innerHTML = `<div class="d-body"><div class="alert err">${esc(e.message)}</div></div>`; return; }
   const m = d.match || {};
   const s = d.suggestion;
+  const quick = s && !s.conflict && d.needs_fix && !isDisputed(d);
   const files = [];
   const icon = (k) => `<span class="k">${k}</span>`;
   files.push(`<div>${icon("📁")}<b>${esc(d.dir || "(Bibliothekswurzel)")}</b></div>`);
@@ -616,12 +712,13 @@ async function openDetail(id) {
       ${d.file_parse && d.file_parse.mediathek ? `<div class="alert info"><b>Aus MediathekView</b> · Thema: ${esc(d.file_parse.mediathek.thema)}${d.mt_info && d.mt_info.Sender ? ` · ${esc(d.mt_info.Sender)}` : ""}
         ${!m.overview && d.mt_info && d.mt_info.Beschreibung ? `<div class="dim" style="margin-top:6px">${esc(d.mt_info.Beschreibung)}</div>` : ""}</div>` : ""}
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
-        ${s && !s.conflict && d.needs_fix ? `<button class="btn primary" id="d-quick">${I.check} Vorschlag übernehmen</button>` : ""}
-        <button class="btn ${s && !s.conflict && d.needs_fix ? "" : "primary"}" id="d-ident">${I.edit} Identifizieren &amp; umbenennen</button>
+        ${quick ? `<button class="btn primary" id="d-quick">${I.check} Vorschlag übernehmen</button>` : ""}
+        <button class="btn ${quick ? "" : "primary"}" id="d-ident">${I.edit} Identifizieren &amp; umbenennen</button>
         <button class="btn danger" id="d-trash">${I.trash}</button>
       </div>
       ${s && s.conflict ? `<div class="alert warn">${esc(s.conflict)} (${esc(s.folder)})</div>` : ""}
-      ${s && !s.conflict && d.needs_fix ? `<div class="d-sec"><h4>Vorschlag</h4><div class="preview-name"><span class="lbl">${s.source === "tmdb" ? `TMDB-Treffer · ${Math.round(s.confidence * 100)} % sicher` : "aus dem Namen abgeleitet"}</span>${esc(s.folder)}/</div></div>` : ""}
+      ${s && !s.conflict && d.needs_fix && !quick ? `<div class="d-sec"><h4>Vorschlag</h4>${disputePicker(s)}</div>` : ""}
+      ${quick ? `<div class="d-sec"><h4>Vorschlag</h4><div class="preview-name"><span class="lbl">${s.source === "list" ? `aus der importierten Liste${s.tmdb_state === "ok" ? " · TMDB bestätigt" : ""}` : s.source === "tmdb" ? `TMDB-Treffer · ${Math.round(s.confidence * 100)} % sicher` : "aus dem Namen abgeleitet"}</span>${esc(s.folder)}/</div></div>` : ""}
       <div class="d-sec"><h4>Status</h4>
         ${d.issues_full.length ? d.issues_full.map((i) => `<div class="issue"><span class="sdot ${i.severity === "info" ? "ok" : i.severity}"></span><div>${esc(i.text)}</div></div>`).join("")
           : `<div class="issue"><span class="sdot ok"></span><div>Plex-konform benannt.</div></div>`}
@@ -635,6 +732,7 @@ async function openDetail(id) {
   $("#d-trash").onclick = () => trashItem(id);
   const q = $("#d-quick");
   if (q) q.onclick = async () => { await quickApply(id, q); closeDrawer(); };
+  $$("#drawer-body .p-src").forEach((b) => b.onclick = async () => { await quickApply(id, b, b.dataset.src === "tmdb"); closeDrawer(); });
   $$("[data-dup]").forEach((el) => el.onclick = () => openDetail(el.dataset.dup));
 }
 
@@ -675,10 +773,11 @@ async function openIdentify(id) {
   const s = d.suggestion || {};
   const m = d.match || {};
   const p = d.parsed || {};
+  const list = s.source === "list";   // TMDB-Treffer dann nur übernehmen, wenn er denselben Film meint
   ID = {
-    d, sel: m.id ? m : null, results: [],
+    d, sel: m.id && (!list || s.tmdb_id === m.id) ? m : null, results: [],
     title: s.title || p.title || "", year: s.year || p.year || "", edition: s.edition || p.edition || "",
-    tmdb_id: s.tmdb_id || m.id || p.tmdb || null, imdb_id: s.imdb_id || m.imdb_id || p.imdb || null,
+    tmdb_id: s.tmdb_id || (list ? null : m.id || p.tmdb) || null, imdb_id: s.imdb_id || (list ? null : m.imdb_id || p.imdb) || null,
     idTag: (await settingsCache()).folder_id_tag || "none", trashJunk: true, titleVariant: "local",
   };
   const cur = d.dir ? `${d.dir}/${d.primary}` : d.primary;
@@ -686,6 +785,7 @@ async function openIdentify(id) {
   const hints = [];
   const addHint = (label, title, year) => { if (title && !hints.some((h) => h.title === title)) hints.push({ label, title, year }); };
   const mt = d.file_parse && d.file_parse.mediathek;
+  if (list) addHint("Liste", s.title, s.year);
   if (d.mt_info && d.mt_info.Titel) addHint("Infodatei", d.mt_info.Titel, null);
   if (mt) mt.candidates.forEach((c, i) => addHint(i ? "Variante" : "Mediathek", c, null));
   (d.parsed.alt_titles || []).forEach((c) => addHint("Variante", c, null));
@@ -703,6 +803,7 @@ async function openIdentify(id) {
       <div>
         <label>Hinweise aus Namen &amp; Datei</label>
         <div class="hints">${hints.map((h, i) => `<button class="hint" data-hint="${i}" title="Als Suche verwenden"><b>${esc(h.label)}</b>${esc(h.title)}${h.year ? ` (${h.year})` : ""}</button>`).join("") || '<span class="dim">keine</span>'}</div>
+        ${isDisputed(d) ? `<div class="alert warn" style="margin-top:10px">Liste und TMDB nennen verschiedene Filme. Liste: <b>${esc(s.folder)}</b>, TMDB: <b>${esc(s.alt.folder)}</b>. Eingetragen ist der Vorschlag aus der Liste.</div>` : ""}
         ${mt ? `<div class="alert info" style="margin-top:10px"><b>MediathekView</b> · Thema: ${esc(mt.thema)}${d.mt_info && d.mt_info.Sender ? ` · ${esc(d.mt_info.Sender)}` : ""}
           ${d.parsed.truncated ? "<br>Der Titel ist evtl. abgeschnitten – die Suche berücksichtigt Präfix-Treffer und die Laufzeit." : ""}
           ${d.mt_info && d.mt_info.Beschreibung ? `<div class="dim" style="margin-top:6px;font-size:12px">${esc(d.mt_info.Beschreibung.slice(0, 300))}…</div>` : ""}</div>` : ""}
@@ -1121,7 +1222,7 @@ function toast(msg, type = "", action = null) {
 /* ================================================================== Init */
 $$("#tabs button").forEach((b) => b.onclick = () => go(b.dataset.view));
 $("#btn-scan").onclick = async () => { try { await api("/api/scan", {}); S.status.scanning = true; S.status.progress = 0; S.status.total = 0; renderProgress(); } catch (e) { toast(e.message, "err"); } };
-$("#btn-autofix").onclick = openAutofix;
+$("#btn-autofix").onclick = () => openAutofix();
 $("#btn-settings").onclick = openSettings;
 $("#scrim").onclick = closeDrawer;
 function handleHash() {
