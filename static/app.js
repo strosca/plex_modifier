@@ -335,7 +335,6 @@ function renderProblems(main) {
   let html = `<div class="toolbar">
     <div class="chips">${chips.map(([k, l]) => `<button class="chip ${S.pfilter === k ? "active" : ""}" data-pf="${k}">${l}</button>`).join("")}</div>
     <div class="spacer"></div>
-    ${fix.length && !S.renames ? `<button class="btn ghost" id="pf-import" title="rename.json von jemandem, der dieselben Filme schon benannt hat">${I.up}<span>Liste importieren</span></button>` : ""}
     ${ready ? `<button class="btn primary" id="pf-auto">${I.wand}<span>${ready} automatisch korrigieren …</span></button>` : ""}
   </div>`;
 
@@ -362,7 +361,6 @@ function renderProblems(main) {
   if (act) chipRow.scrollLeft = act.offsetLeft - chipRow.offsetLeft - 40;
   $$("[data-pf]", main).forEach((c) => c.onclick = () => { S.pfilter = c.dataset.pf; renderProblems(main); });
   const af = $("#pf-auto", main); if (af) af.onclick = () => openAutofix();
-  const pi = $("#pf-import", main); if (pi) pi.onclick = importRenames;
   const et = $("#empty-trash", main);
   if (et) et.onclick = async () => {
     const ids = $$(".ecb:checked", main).map((c) => c.value);
@@ -569,7 +567,7 @@ function importRenames() {
       toast(`${r.entries} Filme in der Liste, ${r.matched} davon hier erkannt` + (r.disputed ? `, ${r.disputed} mit Widerspruch zu TMDB` : "")
         + (r.skipped ? ` (${r.skipped} unbrauchbare Einträge ausgelassen)` : ""), r.matched ? "ok" : "");
       await loadState();
-      if (r.matched) { S.pfilter = "list"; go("problems"); } else go(S.view);
+      if (r.matched) showFromList(); else renderRenames();
     } catch (e) { toast(e.message, "err"); }
   };
   document.body.appendChild(inp); inp.click();
@@ -577,20 +575,28 @@ function importRenames() {
 
 async function clearRenames() {
   if (!confirm("Importierte Liste entfernen?\n\nBereits umbenannte Filme bleiben umbenannt, nur die Vorschläge aus der Liste verschwinden.")) return;
-  try { await api("/api/renames/clear", {}); await loadState(); toast("Liste entfernt", "ok"); } catch (e) { toast(e.message, "err"); }
+  try { await api("/api/renames/clear", {}); await loadState(); renderRenames(); toast("Liste entfernt", "ok"); } catch (e) { toast(e.message, "err"); }
 }
 
-function renamesCard() {
+function showFromList() { closeModal(); S.pfilter = "list"; go("problems"); }
+
+/* Bereich in den Einstellungen; wird einzeln neu gezeichnet, damit andere Eingaben dort erhalten bleiben */
+function renderRenames() {
+  const box = $("#s-renames"); if (!box) return;
   const r = S.renames;
-  return `<div class="section-h"><h2>Umbenennungsliste</h2></div>
-    <div class="dgroup rlist">
+  box.innerHTML = `<label>Umbenennungsliste</label>
+    <div class="rlist">
       <div><div><b>Weitergeben</b><div class="muted">Deine bisherigen Umbenennungen als rename.json. Enthält nur Namen, keine Pfade.</div></div>
         <div class="acts"><button class="btn small" id="rn-export">${I.down} Exportieren</button></div></div>
       ${r ? `<div><div><b>Importiert: ${esc(r.name)}</b><div class="muted">${fmtDate(r.imported)} · ${r.entries} Filme · ${r.matched} offene hier erkannt${r.disputed ? ` · ${r.disputed} mit Widerspruch zu TMDB` : ""}</div></div>
         <div class="acts">${r.matched ? `<button class="btn small" id="rn-show">Anzeigen</button>` : ""}<button class="btn small ghost" id="rn-import">Ersetzen</button><button class="btn small danger" id="rn-clear">Entfernen</button></div></div>`
       : `<div><div><b>Importieren</b><div class="muted">rename.json von jemandem, der dieselben Filme schon benannt hat. Du bekommst nur Vorschläge, umbenannt wird noch nichts.</div></div>
-        <div class="acts"><button class="btn small" id="rn-import">${I.up} Datei auswählen</button></div></div>`}
+        <div class="acts"><button class="btn small" id="rn-import">${I.up} Importieren</button></div></div>`}
     </div>`;
+  $("#rn-export").onclick = exportRenames;
+  $("#rn-import").onclick = importRenames;
+  if ($("#rn-show")) $("#rn-show").onclick = showFromList;
+  if ($("#rn-clear")) $("#rn-clear").onclick = clearRenames;
 }
 
 /* ---------------- Verlauf */
@@ -603,7 +609,6 @@ async function renderHistory(main) {
   let html = `<div class="section-h"><h2>Papierkorb</h2><span class="muted">${tfiles} Datei(en) · ${fmtSize(tsize)}</span><div class="spacer"></div>
     ${S.caps.plex ? `<button class="btn small" id="plex-refresh">Plex aktualisieren</button>` : ""}
     <button class="btn small danger" id="trash-empty" ${tfiles ? "" : "disabled"}>${I.trash} Endgültig leeren</button></div>`;
-  html += renamesCard();
   html += `<div class="section-h"><h2>Änderungsverlauf</h2></div>`;
   if (!hist.history.length) html += `<div class="empty-state"><h3>Noch keine Änderungen</h3></div>`;
   html += `<div class="plist">${hist.history.map((b) => `<div class="dgroup" style="margin:0">
@@ -618,10 +623,6 @@ async function renderHistory(main) {
   main.innerHTML = html;
   $$("[data-toggle]", main).forEach((b) => b.onclick = () => { const p = b.closest(".dgroup").querySelector(".plan"); p.style.display = p.style.display === "none" ? "" : "none"; });
   $$("[data-undo]", main).forEach((b) => b.onclick = async () => { b.disabled = true; await undo(b.dataset.undo); renderHistory(main); });
-  $("#rn-export", main).onclick = exportRenames;
-  $("#rn-import", main).onclick = importRenames;
-  if ($("#rn-show", main)) $("#rn-show", main).onclick = () => { S.pfilter = "list"; go("problems"); };
-  if ($("#rn-clear", main)) $("#rn-clear", main).onclick = clearRenames;
   const te = $("#trash-empty", main);
   if (te) te.onclick = async () => {
     const v = prompt(`Papierkorb (${fmtSize(tsize)}) endgültig löschen? Das kann NICHT rückgängig gemacht werden.\n\nZum Bestätigen LEEREN eingeben:`);
@@ -1131,6 +1132,7 @@ async function openSettings() {
       <div style="display:flex;gap:12px;align-items:center;margin:-6px 0 20px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel)">
         <div style="flex:1;font-size:12.5px" class="muted">Nach einem Update: alle Filme mit der aktuellen Logik neu bewerten (TMDB-Zuordnungen &amp; Cache verwerfen, Mediainfos bleiben).</div>
         <button class="btn small" id="s-full">${I.undo} Alles neu abgleichen</button></div>
+      <div id="s-renames"></div>
       <div class="settings-grid">
         <div class="full"><label>Plex-Hauptordner</label><input id="s-plex_root" value="${esc(s.plex_root)}">
           <div class="help">Erkannte Film-Bibliotheken: ${d.detected_libraries.map((l) => `<code>${esc(l)}</code>`).join(", ") || "<b>keine</b>"}<br>Unterordner mit „Film/Movie/Kino“ im Namen werden automatisch erkannt, Serien/Musik übersprungen.</div></div>
@@ -1159,6 +1161,7 @@ async function openSettings() {
       </div>
     </div>
     <div class="m-foot"><div class="spacer"></div><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="s-save">Speichern</button></div>`, true);
+  renderRenames();
   const omdbState = (r, msg) => {
     const el = $("#s-omdb-state"); if (!el) return;
     let txt, cls;
