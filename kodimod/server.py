@@ -24,10 +24,11 @@ from urllib.parse import parse_qs, urlparse
 from . import __version__
 from . import layout as L
 from . import folders as F
+from . import stereo as S
 from . import naming as N
 from . import system
 from .config import Config
-from .fixer import Fixer, PlanError, id_tag_for
+from .fixer import Fixer, PlanError, id_tag_for, stereo_label
 from .mediainfo import MediaInfo
 from .kodi import KodiError, check as kodi_check, update_library
 from .ratings import Ratings
@@ -84,7 +85,7 @@ class App:
             "match": it.get("match"),
             "embedded_title": it.get("embedded_title"),
             "mt_info": it.get("mt_info"),
-            "file_list": [{"name": f["name"], "size": f["size"], "part": f["part"],
+            "file_list": [{"name": f["name"], "size": f["size"], "part": f["part"], "stereo": f.get("stereo"),
                            "media": f.get("media")} for f in it["files"]],
             "subs": it["subs"], "images": it["images"], "nfos": it["nfos"],
             "junk": it["junk"], "folder_files": it["folder_files"], "extras_dirs": it["extras_dirs"],
@@ -292,6 +293,8 @@ def api_apply(app: App, req, q, body):
         plan = app.fixer.plan(it, target)
     except PlanError as exc:
         raise ApiError(400, str(exc)) from exc
+    if body.get("stereo"):
+        app.scanner.set_stereo(it, body["stereo"])
     if plan["noop"]:
         return {"ok": True, "noop": True}
     batch = app.fixer.apply([plan], f"Umbenannt: {target['name'].rsplit('/', 1)[-1]}")
@@ -438,7 +441,7 @@ def api_trash_empty(app: App, req, q, body):
 def api_settings(app: App, req, q, body):
     return {"settings": app.config.public(), "folders": app.scanner.folders(),
             "layouts": [{"key": k, "label": a, "desc": b, "format": f} for k, (a, b, f) in L.PRESETS.items()],
-            "layout_fields": L.FIELDS, "data_dir": str(app.config.data_dir), "capabilities": app.capabilities()}
+            "layout_fields": L.FIELDS, "stereo_labels": S.LABELS, "data_dir": str(app.config.data_dir), "capabilities": app.capabilities()}
 
 
 @route("GET", r"/api/folders/browse")
@@ -527,7 +530,8 @@ def api_layout_preview(app: App, req, q, body):
     samples = [path("Matrix", 1999, 603, "tt0133093", ".mkv", original="The Matrix", aufloesung="1080p"),
                path("Matrix", 1999, 603, "tt0133093", ".de.srt", original="The Matrix", aufloesung="1080p"),
                path("Das Boot", 1981, 387, "tt0082096", ".mkv", original="Das Boot", edition="Director's Cut",
-                    aufloesung="2160p")]
+                    aufloesung="2160p"),
+               path("Avatar", 2009, 19995, "tt0499549", ".mkv", original="Avatar", stereo="3D HSBS", aufloesung="1080p")]
     # ein paar Filme aus der eigenen Bibliothek, die sich ändern würden
     mine = []
     with app.scanner.lock:
@@ -540,7 +544,8 @@ def api_layout_preview(app: App, req, q, body):
             ext = os.path.splitext(it["primary"])[1]
             cur = f"{it['dir']}/{it['primary']}" if it["dir"] else it["primary"]
             new = path(s["title"], s["year"], s.get("tmdb_id"), s.get("imdb_id"), ext, original=s.get("original_title"),
-                       edition=s.get("edition"), aufloesung=it.get("resolution"))
+                       edition=s.get("edition"), aufloesung=it.get("resolution"),
+                       stereo=stereo_label(next(f for f in it["files"] if f["name"] == it["primary"]), s["title"]))
             if new != cur and not lay.conforms(it["dir"], N.split_ext(it["primary"])[0], len(it["files"]) > 1):
                 mine.append({"from": cur, "to": new})
     return {"ok": True, "format": lay.format, "own_folder": lay.own_folder, "has_id": lay.has_id, "samples": samples,

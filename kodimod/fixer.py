@@ -15,6 +15,7 @@ from typing import Optional
 from . import layout as L
 from . import naming as N
 from . import quality as Q
+from . import stereo as S
 from . import system
 
 
@@ -54,6 +55,13 @@ def id_tag_for(mode: str, tmdb_id, imdb_id) -> Optional[str]:
     if mode == "imdb" and re.fullmatch(r"tt\d{5,10}", str(imdb_id or "")):
         return f"{{imdb={imdb_id}}}"
     return None
+
+
+def stereo_label(f: dict, title: str) -> Optional[str]:
+    """3D-Angabe für den neuen Namen. Steht "3D" noch im Titel und ist es nur vermutet, nicht doppelt schreiben."""
+    if f.get("stereo_guess") and S.TITLE_3D.search(title or ""):
+        return None
+    return f.get("stereo")
 
 
 def _videos(d: Path) -> list[str]:
@@ -105,13 +113,24 @@ class Fixer:
         tag_mode = req.get("id_tag", self.config["folder_id_tag"])
         id_tag = id_tag_for(tag_mode, req.get("tmdb_id"), req.get("imdb_id"))
         lay = L.from_config(self.config)
-        folder, stem = lay.render(titel=title, jahr=year, original=req.get("original_title"), edition=edition,
-                                  id=id_tag, aufloesung=it.get("resolution"))
+        choice = req.get("stereo")
+        if choice and choice != "none" and choice not in S.LABELS:
+            raise PlanError("Unbekannte 3D-Angabe")
+        # 3D-Angabe je Datei: von Hand gewählt oder erkannt
+        labels = {f["name"]: (None if choice == "none" else choice) if choice else stereo_label(f, title)
+                  for f in it["files"]}
+        common = set(labels.values())
+        folder_st = common.pop() if len(common) == 1 else None
+        made = {st: lay.render(titel=title, jahr=year, original=req.get("original_title"), edition=edition, id=id_tag,
+                               aufloesung=it.get("resolution"), stereo=st, folder_stereo=folder_st)
+                for st in set(labels.values())}
+        folder, stem = made[labels[it["primary"]]]
         if not stem or (lay.own_folder and not folder):
             raise PlanError("Daraus lässt sich kein Name bilden")
         film = {"title": title, "year": year, "edition": edition,
                 "tmdb_id": int(req["tmdb_id"]) if str(req.get("tmdb_id") or "").isdigit() else None}
         return {"folder": folder, "stem": stem, "own_folder": lay.own_folder, "film": film,
+                "stems": {n: made[st][1] for n, st in labels.items()}, "stereo": labels,
                 "name": f"{folder}/{stem}" if folder else stem,
                 "trash_junk": bool(req.get("trash_junk", True))}
 
@@ -119,7 +138,7 @@ class Fixer:
         """Erzeugt die Liste der Operationen, ohne etwas zu ändern."""
         lib = Path(it["library"])
         cur_dir = Path(it["dir_abs"])
-        folder, film_stem, own = target["folder"], target["stem"], target["own_folder"]
+        folder, own = target["folder"], target["own_folder"]
         tdir = lib / folder if folder else lib
         move_dir = own and it["owns_folder"]   # ganzen Filmordner umbenennen statt einzelner Dateien
         if move_dir and cur_dir in tdir.parents:
@@ -168,10 +187,13 @@ class Fixer:
         used: set = set()
         for idx, f in enumerate(files):
             ext = _raw_ext(f["name"])
+            film_stem = target["stems"][f["name"]]
             if len(files) == 1:
                 stem = film_stem
             elif multipart:
                 stem = f"{film_stem} - pt{f['part']}"
+            elif sum(1 for s in target["stems"].values() if s == film_stem) == 1:
+                stem = film_stem   # 2D und 3D im selben Ordner unterscheiden sich schon durch die 3D-Angabe
             else:
                 label = self._version_label(f, idx)
                 stem = f"{film_stem} - {label}"
@@ -284,7 +306,7 @@ class Fixer:
     @staticmethod
     def _version_label(f: dict, idx: int) -> str:
         m = f.get("media") or {}
-        label = Q.resolution_label(m.get("width"), m.get("height"))
+        label = Q.resolution_label(m.get("width"), m.get("height"), f.get("stereo"))
         if label:
             return label
         p = N.parse_name(f["name"])

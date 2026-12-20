@@ -592,3 +592,7 @@ main { padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
 .tourdots i { width: 7px; height: 7px; border-radius: 50%; background: var(--line2); }
 .tourdots i.on { background: var(--accent); width: 18px; border-radius: 99px; }
 .empty-state .btn { margin: 4px 2px; }
+
+/* ---------- 3D ---------- */
+.tag.s3d { color: #f3b0ff; background: rgba(214, 92, 255, .12); border-color: rgba(214, 92, 255, .35); }
+.res.s3d { top: auto; left: auto; right: 8px; bottom: 8px; background: #c04be6; color: #fff; }

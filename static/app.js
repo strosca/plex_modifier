@@ -53,12 +53,12 @@ const ISSUE_LABEL = {
   loose_file: "Kein eigener Ordner", shared_folder: "Mehrere Filme im Ordner", folder_format: "Ordnername",
   no_year: "Jahr fehlt", unclear: "Titel unklar", release_junk: "Release-Tags", file_mismatch: "Dateiname",
   sub_mismatch: "Untertitel", duplicate: "Duplikat", nested: "Verschachtelt", junk_files: "Junk-Dateien",
-  versions: "Mehrere Versionen", location: "Falscher Ort", own_folder: "Eigener Ordner", extras_dir: "Extras-Ordner", id_mismatch: "ID passt nicht", mediathek: "MediathekView-Name", episode: "Serienfolge?",
+  versions: "Mehrere Versionen", location: "Falscher Ort", own_folder: "Eigener Ordner", extras_dir: "Extras-Ordner", stereo_tag: "3D für Kodi nicht erkennbar", stereo_kind: "3D-Anordnung unbekannt", id_mismatch: "ID passt nicht", mediathek: "MediathekView-Name", episode: "Serienfolge?",
 };
 const ISSUE_SEV = {
   loose_file: "error", shared_folder: "error", folder_format: "error", no_year: "error", unclear: "error",
   release_junk: "warn", file_mismatch: "warn", sub_mismatch: "warn", duplicate: "warn", id_mismatch: "warn",
-  location: "warn", own_folder: "warn", extras_dir: "info", nested: "info", junk_files: "info", versions: "info", mediathek: "warn", episode: "warn",
+  location: "warn", own_folder: "warn", extras_dir: "info", stereo_tag: "warn", stereo_kind: "info", nested: "info", junk_files: "info", versions: "info", mediathek: "warn", episode: "warn",
 };
 const STATUS_RANK = { error: 0, warn: 1, info: 2, ok: 3 };
 const RES_RANK = { "2160p": 5, "1080p": 4, "720p": 3, "576p": 2, SD: 1 };
@@ -209,8 +209,11 @@ function posterHTML(it, cls = "poster", withBadges = false) {
   return `<div class="${cls}" style="--h:${hue(title)}">
     <div class="ph" style="--h:${hue(title)}">${esc(title)}${it.year ? `<small>${it.year}</small>` : ""}</div>
     ${img ? `<img loading="lazy" src="${esc(img)}" alt="" onload="this.classList.add('loaded')" onerror="this.remove()">` : ""}
-    ${badge}${res}</div>`;
+    ${badge}${withBadges && it.stereo ? `<div class="res s3d" title="${esc(it.stereo)}">${it.stereo === "2D + 3D" ? "2D+3D" : "3D"}</div>` : ""}${res}</div>`;
 }
+
+/* 3D-Film: überall gleich gekennzeichnet */
+const tag3d = (it) => it.stereo ? `<span class="tag s3d">${esc(it.stereo)}</span>` : "";
 
 function issueTags(codes, onlySevere = false) {
   return codes.filter((c) => !onlySevere || ISSUE_SEV[c] !== "info")
@@ -226,6 +229,7 @@ function filteredItems() {
       case "problems": return it.needs_fix;
       case "ok": return !it.needs_fix;
       case "uhd": return it.resolution === "2160p";
+      case "3d": return !!it.stereo;
       case "dup": return it.issues.includes("duplicate");
       default: break;
     }
@@ -247,6 +251,8 @@ function filteredItems() {
 
 function libraryToolbar() {
   const chips = [["all", "Alle"], ["problems", "Mit Problemen"], ["ok", "Konform"], ["uhd", "4K"], ["dup", "Duplikate"]];
+  if (S.items.some((i) => i.stereo)) chips.splice(4, 0, ["3d", "3D"]);
+  else if (S.filter === "3d") S.filter = "all";
   return `<div class="toolbar">
     <div class="search">${I.search}<input id="q" placeholder="Filme durchsuchen …  ( / )" value="${esc(S.q)}"></div>
     <div class="chips">${chips.map(([k, l]) => `<button class="chip ${S.filter === k ? "active" : ""}" data-f="${k}">${l}</button>`).join("")}</div>
@@ -320,7 +326,7 @@ function renderLibraryResults() {
       <thead><tr><th></th><th>Titel</th><th>Jahr</th><th class="hide-m">Auflösung</th><th class="hide-m">Laufzeit</th><th class="${S.rsrc === "imdb" ? "" : "hide-m"}">IMDb</th><th class="${S.rsrc === "rt" ? "" : "hide-m"}">RT</th><th>Größe</th><th class="hide-m">Pfad</th><th class="hide-m">Probleme</th></tr></thead>
       <tbody>${list.map((it) => `<tr data-id="${it.id}">
         <td><span class="sdot ${it.status}"></span></td>
-        <td><b>${esc(it.title || it.primary)}</b>${it.edition ? ` <span class="dim">· ${esc(it.edition)}</span>` : ""}</td>
+        <td><b>${esc(it.title || it.primary)}</b> ${tag3d(it)}${it.edition ? ` <span class="dim">· ${esc(it.edition)}</span>` : ""}</td>
         <td>${it.year || '<span class="dim">–</span>'}</td>
         <td class="hide-m">${esc(it.resolution || "")}${it.hdr ? ' <span class="tag">HDR</span>' : ""}</td>
         <td class="dim hide-m">${fmtDur(it.duration)}</td>
@@ -442,9 +448,10 @@ function problemRow(it) {
     ${posterHTML(it, "mini-poster")}
     <div style="min-width:0">
       <div class="title"><a href="#" class="p-open" onclick="return false" style="color:inherit;text-decoration:none">${esc(it.title || it.primary)}</a>
-        ${it.year ? `<span class="dim">${it.year}</span>` : ""}<div class="tags">${issueTags(it.issues)}${onDisk(it)}</div></div>
+        ${it.year ? `<span class="dim">${it.year}</span>` : ""}<div class="tags">${tag3d(it)}${issueTags(it.issues)}${onDisk(it)}</div></div>
       <div class="rename"><span class="from">${esc(cur)}</span>
         ${s && s.conflict ? `<span class="note warn">„${esc(s.show)}“ existiert bereits – vermutlich ein Duplikat. <a href="#duplicates">Duplikate prüfen</a></span>`
+          : !it.needs_fix && it.issues.includes("stereo_kind") ? `<span class="note">Der Name ist in Ordnung. Unter „Anpassen“ kannst du die Bildanordnung wählen, dann schaltet Kodi von selbst auf 3D.</span>`
           : s && it.needs_fix && isDisputed(it) ? disputePicker(s)
           : s ? `<span class="to">${esc(s.show)}</span><span class="tags" style="margin-top:4px">${whyTags(s)}</span>`
           : it.ambiguous ? ambiguousPicker(it)
@@ -534,7 +541,7 @@ function renderDuplicates(main) {
             <div style="font-weight:650">${esc(it.title)} ${it === best ? `<span class="tag ok">${q.provisional ? "vorläufig beste" : "beste"}</span>` : ""}</div>
             <dl class="kv">${S.folders.length > 1 ? `<dt>Platte</dt><dd class="mono">${esc(it.library)}</dd>` : ""}<dt>Pfad</dt><dd class="mono">${esc(it.dir ? it.dir + "/" : "")}${esc(it.primary)}</dd>
               <dt>Größe</dt><dd>${fmtSize(it.size)}</dd>
-              <dt>Auflösung</dt><dd>${esc(it.resolution || "?")}${it.hdr ? " · HDR" : ""}</dd>
+              <dt>Auflösung</dt><dd>${esc(it.resolution || "?")}${it.hdr ? " · HDR" : ""}${it.stereo ? " · " + esc(it.stereo) : ""}</dd>
               ${(q.ratings || {})[it.id] ? `<dt>Videobitrate</dt><dd>ca. ${fmtMbit(q.ratings[it.id].video_bitrate)}${it.vcodec ? ` · ${esc(it.vcodec)}` : ""}</dd>` : ""}
               ${it.duration ? `<dt>Laufzeit</dt><dd>${fmtDur(it.duration)}</dd>` : ""}
               ${it.edition ? `<dt>Edition</dt><dd>${esc(it.edition)}</dd>` : ""}
@@ -706,6 +713,7 @@ async function openDetail(id) {
     const audio = (md.audio || []).map((a) => `${a.lang || "?"} ${a.codec || ""}${a.ch ? " " + a.ch + "ch" : ""}`).join(", ");
     return `<dl class="kv">${d.file_list.length > 1 ? `<dt>Datei</dt><dd class="mono">${esc(f.name)}</dd>` : ""}
       <dt>Video</dt><dd>${md.width || "?"}×${md.height || "?"} · ${esc(md.vcodec || "?")}${md.hdr ? " · HDR" : ""}</dd>
+      ${f.stereo ? `<dt>3D</dt><dd>${esc(f.stereo)}${f.stereo === "3D MVC" ? " – braucht ein Abspielgerät, das Blu-ray 3D dekodieren kann" : ""}</dd>` : ""}
       <dt>Laufzeit</dt><dd>${fmtDur(md.duration)}</dd>
       ${md.bitrate ? `<dt>Bitrate</dt><dd>${(md.bitrate / 1e6).toFixed(1)} Mbit/s</dd>` : ""}
       ${audio ? `<dt>Audio</dt><dd>${esc(audio)}</dd>` : ""}
@@ -720,7 +728,7 @@ async function openDetail(id) {
       ${posterHTML(d, "mini-poster")}
       <div class="info">
         <h2>${esc(d.title || d.primary)}</h2>
-        <div class="muted">${[d.year, d.edition, fmtDur(d.duration), d.resolution, fmtSize(d.size)].filter(Boolean).map(esc).join("  ·  ")}</div>
+        <div class="muted">${[d.year, d.edition, d.stereo, fmtDur(d.duration), d.resolution, fmtSize(d.size)].filter(Boolean).map(esc).join("  ·  ")}</div>
         ${d.imdb != null || d.rt != null ? `<div class="d-ratings">
           ${d.imdb != null ? `<a class="rp big imdb" href="https://www.imdb.com/title/${esc(d.imdb_id)}/" target="_blank" rel="noopener"><b>IMDb</b>${d.imdb.toFixed(1).replace(".", ",")}<small>${fmtVotes(d.imdb_votes)}</small></a>` : ""}
           ${d.rt != null ? `<a class="rp big rt ${d.rt >= 60 ? "fresh" : "rotten"}" href="https://www.rottentomatoes.com/search?search=${encodeURIComponent((m.original_title || d.title || ""))}" target="_blank" rel="noopener"><b>${d.rt >= 60 ? "🍅" : "🥀"}</b>${d.rt} %<small>Rotten Tomatoes</small></a>` : ""}
@@ -802,6 +810,7 @@ async function openIdentify(id) {
   const list = s.source === "list";   // TMDB-Treffer dann nur übernehmen, wenn er denselben Film meint
   ID = {
     d, sel: m.id && (!list || s.tmdb_id === m.id) ? m : null, results: [],
+    stereo: null, stereo0: d.stereo === "2D + 3D" ? null : d.stereo || "none",   // null = gemischt bzw. nichts geändert
     title: s.title || p.title || "", year: s.year || p.year || "", edition: s.edition || p.edition || "",
     tmdb_id: s.tmdb_id || (list ? null : m.id || p.tmdb) || null, imdb_id: s.imdb_id || (list ? null : m.imdb_id || p.imdb) || null,
     original_title: s.original_title || null,
@@ -822,6 +831,7 @@ async function openIdentify(id) {
   if (m.title) addHint("TMDB", m.title, m.year);
   if (m.original_title) addHint("Original", m.original_title, m.year);
 
+  const st3d = (await settingsCache()).stereo_labels || {};
   const fracs = [0.12, 0.32, 0.55, 0.78];
   openModal(`
     <div class="m-head">${AF_RETURN ? `<button class="btn small ghost" data-close title="Zurück zur Auto-Fix-Liste" style="flex:none">${I.back} Auto-Fix</button>` : ""}<div style="min-width:0"><h3>Film identifizieren &amp; umbenennen</h3><div class="sub" title="${esc(cur)}">${esc(cur)}</div></div>
@@ -846,7 +856,7 @@ async function openIdentify(id) {
             <div class="scrub-view" id="sc-view" title="Antippen zum Vergrößern"><img id="sc-img" alt=""><div class="sc-hint">Regler ziehen, um durch den Film zu spulen</div><span id="sc-time"></span></div>
             <input type="range" id="sc-range" min="0.5" max="99.5" step="0.5" value="50" aria-label="Position im Film">
           </div>
-          <div class="help">Zeitangabe = Stelle im Film. Bild oben antippen springt dorthin; großes Bild antippen vergrößert es.</div>` :
+          <div class="help">Bei 3D siehst du hier die Anordnung: zwei Bilder nebeneinander (SBS) oder übereinander (TAB). Zeitangabe = Stelle im Film. Bild oben antippen springt dorthin; großes Bild antippen vergrößert es.</div>` :
           `<div class="sep"></div><div class="help">Tipp: Mit <code>ffmpeg</code> zeigt dieses Fenster Standbilder aus dem Film. Installieren mit <code>${esc(S.caps.ffmpeg_hint)}</code>, danach das Programm neu starten.</div>`}
         <div class="sep"></div>
         <label>Aktuelle Dateien</label>
@@ -864,6 +874,7 @@ async function openIdentify(id) {
           <div class="full" id="id-variant"></div>
           <div><label>Edition (optional)</label><input id="id-edition" list="editions" value="${esc(ID.edition || "")}" placeholder="z.B. Director's Cut">
             <datalist id="editions">${["Director's Cut", "Extended", "Unrated", "Uncut", "Theatrical", "Final Cut", "Remastered", "IMAX", "Special Edition", "Collector's Edition"].map((e) => `<option value="${e}">`).join("")}</datalist></div>
+          ${ID.stereo0 ? `<div class="full"><label>3D</label><select id="id-3d"><option value="none">kein 3D</option>${Object.entries(st3d).map(([k, t]) => `<option value="${k}">${k} (${t})</option>`).join("")}</select></div>` : ""}
           <div ${S.caps.id_in_name ? "" : "hidden"}><label>ID im Namen</label><select id="id-tag"><option value="none">keine</option><option value="tmdb">TMDB</option><option value="imdb">IMDb</option></select></div>
           ${d.junk.length ? `<div class="full"><label style="display:flex;gap:8px;align-items:center;color:var(--text);font-weight:500"><input type="checkbox" id="id-junk" checked> ${d.junk.length} Junk-Datei(en) in den Papierkorb (${esc(d.junk.slice(0, 3).join(", "))}${d.junk.length > 3 ? " …" : ""})</label></div>` : ""}
         </div>
@@ -884,6 +895,10 @@ async function openIdentify(id) {
   setupScrubber(d);
   ["id-title", "id-year", "id-edition"].forEach((k) => $("#" + k).oninput = syncForm);
   $("#id-tag").onchange = syncForm;
+  if ($("#id-3d")) {
+    $("#id-3d").value = ID.stereo0;
+    $("#id-3d").onchange = () => { ID.stereo = $("#id-3d").value; syncForm(); };
+  }
   if ($("#id-junk")) $("#id-junk").onchange = syncForm;
   if ($("#id-search")) {
     $("#id-search").onclick = doSearch;
@@ -898,7 +913,7 @@ async function openIdentify(id) {
 
 let _settingsCache = null;
 async function settingsCache() {
-  if (!_settingsCache) { try { _settingsCache = (await api("/api/settings")).settings; } catch (_) { _settingsCache = {}; } }
+  if (!_settingsCache) { try { const r = await api("/api/settings"); _settingsCache = { ...r.settings, stereo_labels: r.stereo_labels }; } catch (_) { _settingsCache = {}; } }
   return _settingsCache;
 }
 
@@ -978,7 +993,7 @@ function renderVariant() {
 
 function formBody() {
   return {
-    id: ID.d.id, title: $("#id-title").value, year: $("#id-year").value, edition: $("#id-edition").value,
+    id: ID.d.id, stereo: ID.stereo, title: $("#id-title").value, year: $("#id-year").value, edition: $("#id-edition").value,
     tmdb_id: ID.tmdb_id, imdb_id: ID.imdb_id, original_title: ID.original_title, id_tag: $("#id-tag").value,
     trash_junk: $("#id-junk") ? $("#id-junk").checked : false,
   };
@@ -1003,7 +1018,10 @@ const syncForm = debounce(async () => {
       ${plan.noop ? `<div class="alert info">Bereits korrekt benannt – keine Änderungen nötig.</div>` :
         `<div class="plan">${plan.ops.map(opHTML).join("")}</div>`}
       ${plan.warnings.map((w) => `<div class="alert warn">${esc(w)}</div>`).join("")}`;
-    apply.disabled = plan.noop;
+    // nur die 3D-Angabe geändert, Name passt schon: trotzdem speichern können
+    const only3d = plan.noop && ID.stereo;
+    apply.disabled = plan.noop && !only3d;
+    apply.innerHTML = `${I.check} ${only3d ? "3D-Angabe speichern" : "Umbenennen"}`;
   } catch (e) {
     box.innerHTML = `<div class="alert err">${esc(e.message)}</div>`;
     apply.disabled = true;
@@ -1068,6 +1086,7 @@ async function applyIdentify() {
     const folder = ID.plan && ID.plan.name.split("/").pop();
     closeModal();
     if (r.errors && r.errors.length) toast(r.errors.join(" · "), "err");
+    else if (r.noop) toast("3D-Angabe gespeichert", "ok");
     else toast(`Umbenannt in „${folder}“`, "ok", r.batch ? { label: "Rückgängig", fn: () => undo(r.batch) } : null);
     await loadState();
   } catch (e) { toast(e.message, "err"); btn.disabled = false; btn.innerHTML = `${I.check} Umbenennen`; }
@@ -1157,6 +1176,7 @@ function tourSteps() {
     ["2. Vorschläge prüfen", `<p>Unter <b>Probleme</b> steht alles, was noch nicht passt, mit einem Vorschlag und dem Grund dafür:</p>
       <div class="tourbox tags"><span class="tag ok">TMDB 97 %</span><span class="tag ok">Jahr aus Name bestätigt</span><span class="tag info">Aus Liste</span><span class="tag warn">Laufzeit nicht geprüft</span></div>
       <p><b>Übernehmen</b> benennt um, mit <b>Anpassen</b> suchst du den richtigen Film selbst. <b>Auto-Fix</b> erledigt alle sicheren Fälle auf einmal und zeigt vorher, was passiert.</p>
+      <p><b>3D-Filme</b> behalten ihre Kennzeichnung, z.B. „3D HSBS“. Daran erkennt Kodi sie. Ist die Anordnung unklar, wählst du sie unter Anpassen.</p>
       <p class="muted">Hat dir jemand eine <b>rename.json</b> gegeben? In den Einstellungen importieren, dann kommen seine Namen als Vorschlag „Aus Liste“ dazu.</p>`],
     ["3. Nichts geht verloren", `<p>Jede Änderung steht im <b>Verlauf</b> und lässt sich dort rückgängig machen. Vorhandene Dateien werden nie überschrieben.</p>
       <p>Unter <b>Duplikate</b> siehst du Filme, die du doppelt hast, auch auf verschiedenen Platten. Was du dort entfernst, landet erst im Papierkorb. Endgültig weg ist es nur, wenn du ihn im Verlauf leerst.</p>`],
@@ -1278,8 +1298,8 @@ function setupLayout(d) {
   inp.oninput = preview;
   $("#s-folder_id_tag").onchange = preview;
   $$("[data-ph]").forEach((b) => b.onclick = () => {
-    const opt = ["edition", "id", "aufloesung"].includes(b.dataset.ph);   // hat nicht jeder Film
-    const t = opt ? `<${b.dataset.ph === "edition" ? " - " : " "}{${b.dataset.ph}}>` : `{${b.dataset.ph}}`;
+    const opt = ["edition", "id", "aufloesung", "3d"].includes(b.dataset.ph);   // hat nicht jeder Film
+    const t = opt ? `<${["edition", "3d"].includes(b.dataset.ph) ? " - " : " "}{${b.dataset.ph}}>` : `{${b.dataset.ph}}`;
     inp.setRangeText(t, inp.selectionStart, inp.selectionEnd, "end"); inp.focus(); preview();
   });
   upd();

@@ -14,9 +14,11 @@ from typing import Optional
 from . import layout as L
 from . import naming as N
 from . import quality as Q
-from .fixer import id_tag_for
+from . import stereo as S
+from .fixer import id_tag_for, stereo_label
 from .folders import Seen
 from .folders import status as folder_status
+from .mediainfo import file_key
 from .ratings import LimitReached, RatingsError
 from .renames import RenameList
 from .tmdb import TmdbError
@@ -43,6 +45,9 @@ ISSUE_TEXT = {
     "own_folder": ("warn", "Film liegt in einem eigenen Ordner, das gewählte Format sieht keinen vor."),
     "extras_dir": ("info", "Bonusmaterial erkennt Kodi nur in einem Ordner namens „Extras“. Andere Ordner liest es "
                            "eventuell als eigene Filme ein."),
+    "stereo_tag": ("warn", "3D-Film, aber am Dateinamen erkennt Kodi das nicht. Er braucht eine Angabe wie „3D HSBS“."),
+    "stereo_kind": ("info", "3D-Film, die Bildanordnung ist unbekannt. Unter „Anpassen“ auswählen, dann schaltet Kodi "
+                            "von selbst auf 3D."),
     "nested": ("info", "Ordner ist in einem Unterordner verschachtelt."),
     "junk_files": ("info", "Überflüssige Dateien im Ordner (Samples, .txt, .url …)."),
     "versions": ("info", "Mehrere Versionen desselben Films im Ordner."),
@@ -77,6 +82,7 @@ class Scanner:
         self.tmdb = tmdb
         self.renames = RenameList(config.data_dir)
         self.seen = Seen(config.data_dir)
+        self.stereo = S.Choices(config.data_dir)
         self.lock = threading.RLock()
         self.items: list[dict] = []
         self.by_id: dict[str, dict] = {}
@@ -366,7 +372,7 @@ class Scanner:
             it["file_parse"] = pparse
             base = self._merge_parse(fparse if owns else None, pparse)
             # schon sauber benannt: Titel, Jahr und Edition stehen eindeutig fest
-            vals = L.recognise(self.layout, it["folder_name"] if owns else "", N.split_ext(it["primary"])[0])
+            vals = L.recognise(L.known_layouts(self.config), it["folder_name"] if owns else "", N.split_ext(it["primary"])[0])
             it["clean"] = bool(vals)
             if vals:
                 base.update(title=vals.get("titel") or vals["original"], year=int(vals["jahr"]),
@@ -386,9 +392,11 @@ class Scanner:
                 p["part"] = int(re.search(r"\d+", stem).group(0))
                 p["title"] = ""
             v["part"] = p["part"]
-            vals = L.recognise(self.layout, "", stem)
+            v["name_stereo"], v["name_maybe"] = p["stereo"], p["stereo_maybe"]
+            vals = L.recognise(L.known_layouts(self.config), "", stem)
             if vals:
                 p["title"], p["year"] = vals.get("titel") or vals["original"], int(vals["jahr"])
+                v["name_stereo"] = v["name_stereo"] or S.canon(vals.get("3d"))
             v["parsed_title"] = p["title"]
             title_unclear = N.is_unclear_title(p["title"])
             if folder_clear and (title_unclear or N.similarity(p["title"], folder_parse["title"]) >= 0.8):
@@ -396,7 +404,8 @@ class Scanner:
             elif title_unclear:
                 key = "__unclear__" if d != lib else "__u__" + v["name"]
             else:
-                key = N.normalize_for_compare(p["title"]) + f"|{p['year'] or ''}"
+                # 2D und 3D desselben Films sind zwei Filme (im gemeinsamen Filmordner bleiben sie zusammen)
+                key = N.normalize_for_compare(p["title"]) + ("~3d" if p["stereo"] else "") + f"|{p['year'] or ''}"
                 # gleicher Titel ohne/mit Jahr zusammenlegen
                 for existing in list(groups):
                     if existing.split("|")[0] == key.split("|")[0] and (
@@ -433,7 +442,7 @@ class Scanner:
             src = "file"
         out = dict(base)
         if other:
-            for k in ("year", "edition", "tmdb", "imdb", "resolution"):
+            for k in ("year", "edition", "tmdb", "imdb", "resolution", "stereo_maybe", "title3d"):
                 if not out.get(k) and other.get(k):
                     # Jahr nur übernehmen, wenn Titel ähnlich
                     if k == "year" and other.get("title") and base.get("title") and \
@@ -483,8 +492,41 @@ class Scanner:
         elif not it.get("resolution"):
             it["resolution"] = it["parsed"].get("resolution")
 
+    def _find_stereo(self, it: dict) -> None:
+        """3D-Angabe je Datei: von Hand gewählt > Name > Videodaten > "3D" im Titel, das TMDB nicht kennt."""
+        files = it["files"]
+        folder = (it.get("folder_parse") or {}) if it["owns_folder"] else {}
+        tagged = any(f.get("name_stereo") for f in files)
+        m = self._sure_match(it)
+        not_title = bool(m) and not any(S.TITLE_3D.search(m.get(k) or "") for k in ("title", "original_title"))
+        for f in files:
+            name = f.get("name_stereo") or (None if tagged else folder.get("stereo"))
+            media = (f.get("media") or {}).get("stereo") or {}
+            chosen = self.stereo.values.get(file_key(Path(it["dir_abs"]) / f["name"])) if self.stereo.values else None
+            maybe = f.get("name_maybe") or folder.get("stereo_maybe")
+            f["stereo_set"], f["stereo_guess"], f["stereo_embedded"] = bool(chosen), False, False
+            if chosen:
+                f["stereo"] = None if chosen == "none" else chosen
+            elif name and name != "3D":
+                f["stereo"] = name
+            elif media:
+                f["stereo"], f["stereo_embedded"] = media["label"], bool(media["embedded"])
+            elif name:
+                f["stereo"] = name
+            elif maybe and not_title:
+                f["stereo"], f["stereo_guess"] = "3D", True
+            else:
+                f["stereo"] = None
+        labels = {f["stereo"] for f in files}
+        it["stereo"] = labels.pop() if len(labels) == 1 else "2D + 3D" if None in labels else "3D"
+        prim = next(f for f in files if f["name"] == it["primary"])
+        md = prim.get("media") or {}
+        if md and not md.get("error"):
+            it["resolution"] = Q.resolution_label(md.get("width"), md.get("height"), prim["stereo"])
+
     def _evaluate(self, it: dict) -> None:
         codes: list[str] = []
+        self._find_stereo(it)
         p = dict(it["parsed_base"])
         # Eingebetteter Titel (Container-Metadaten) als zusätzliche Quelle
         emb = it.get("embedded_title")
@@ -508,6 +550,11 @@ class Scanner:
                 p["source"] = "mediathek"
                 if mt:
                     mt = dict(mt, maybe_truncated=False)
+        # "Avatar 3D (2009)" oder "Step Up 3D (2010)"? TMDB beide Schreibweisen anbieten
+        if p.get("stereo_maybe") and S.TITLE_3D.search(p["title"]):
+            alts.insert(0, re.sub(r"\s+", " ", S.TITLE_3D.sub(" ", p["title"])).strip(" -"))
+        elif p.get("title3d"):
+            alts.insert(0, p["title"] + " 3D")
         p["alt_titles"] = [a for a in alts if a != p["title"]]
         p["truncated"] = bool(mt and mt.get("maybe_truncated"))
         it["parsed"] = p
@@ -516,6 +563,13 @@ class Scanner:
             if mt.get("episode"):
                 codes.append("episode")
         codes.extend(self._check_place(it))
+        for f in it["files"]:
+            if f["stereo"] and not f["stereo_guess"] and not f["stereo_embedded"] and \
+                    not (f["stereo"] == "3D" and f.get("name_stereo")) and \
+                    not S.understood(N.split_ext(f["name"])[0], f["stereo"]):
+                codes.append("stereo_tag")
+            if f["stereo"] == "3D" and not f["stereo_set"]:
+                codes.append("stereo_kind")
         if N.is_unclear_title(p["title"]):
             codes.append("unclear")
         elif not p["year"]:
@@ -588,7 +642,8 @@ class Scanner:
         elif it["owns_folder"] and it["depth"] > 1 and not vals and not lay.cats:
             codes.append("nested")
         if it["owns_folder"]:
-            if multi and not any(f["part"] for f in it["files"]):
+            kinds = [f["stereo"] for f in it["files"]]
+            if multi and not any(f["part"] for f in it["files"]) and len(set(kinds)) < len(kinds):
                 codes.append("versions")
             if it["junk"]:
                 codes.append("junk_files")
@@ -607,8 +662,11 @@ class Scanner:
         """Pfad nach dem gewählten Format. folder = Ziel ohne Endung (Filmordner bzw. Datei), show = Anzeige."""
         lay = lay or self.layout
         tag = id_tag_for(self.config["folder_id_tag"], sugg.get("tmdb_id"), sugg.get("imdb_id"))
+        labels = {f["name"]: stereo_label(f, sugg["title"]) for f in it["files"]}
+        common = set(labels.values())
         folder, stem = lay.render(titel=sugg["title"], jahr=sugg["year"], original=sugg.get("original_title"),
-                                  edition=sugg.get("edition"), id=tag, aufloesung=it.get("resolution"))
+                                  edition=sugg.get("edition"), id=tag, aufloesung=it.get("resolution"),
+                                  stereo=labels[it["primary"]], folder_stereo=common.pop() if len(common) == 1 else None)
         ext = os.path.splitext(it["primary"])[1]
         path = f"{folder}/{stem}" if folder else stem
         if not lay.own_folder:
@@ -693,6 +751,16 @@ class Scanner:
                 lay.conforms(it["dir"], N.split_ext(f["name"])[0], len(it["files"]) > 1) for f in it["files"]))
             return {"movies": len(self.items), "fit": ok}
 
+    def set_stereo(self, it: dict, value: str) -> None:
+        """3D-Angabe von Hand festlegen ("none" = kein 3D) und merken."""
+        if value != "none" and value not in S.LABELS:
+            raise ValueError(value)
+        self.stereo.set([file_key(Path(it["dir_abs"]) / f["name"]) for f in it["files"]], value)
+        with self.lock:
+            self._evaluate(it)
+            self.duplicates = self._find_duplicates(self.items)
+            self.version += 1
+
     def refresh_suggestions(self) -> None:
         """Nach Import/Entfernen der Liste: alle Vorschläge neu berechnen."""
         with self.lock:
@@ -756,12 +824,17 @@ class Scanner:
         return sugg
 
     # ------------------------------------------------------------------ Duplikate
+    @staticmethod
+    def _is_3d(it: dict) -> bool:
+        return bool(it.get("stereo")) and it["stereo"] != "2D + 3D"
+
     def _find_duplicates(self, items: list) -> list[dict]:
         groups: dict[str, list] = {}
         for it in items:
             p = it["parsed"]
             m = it.get("match")
-            ed = N.normalize_for_compare(p.get("edition") or "")
+            # 2D und 3D sind keine Duplikate voneinander
+            ed = N.normalize_for_compare(p.get("edition") or "") + ("|3d" if self._is_3d(it) else "")
             if m and m.get("confidence", 0) >= 0.9:
                 key = f"tmdb:{m['id']}|{ed}"
             elif p.get("tmdb"):
@@ -782,7 +855,7 @@ class Scanner:
                 continue
             target = os.path.normcase(str(Path(it["library"]) / s["folder"]))
             other = owner.get(target)
-            if other is not None and other is not it:
+            if other is not None and other is not it and self._is_3d(other) == self._is_3d(it):
                 groups.setdefault(f"dir:{target}", [other]).append(it)
         # identische Dateigrößen (> 200 MB) – sehr wahrscheinlich gleiche Datei
         by_size: dict[int, list] = {}
@@ -1048,6 +1121,7 @@ class Scanner:
             "added": it["added"],
             "resolution": it.get("resolution"),
             "hdr": it.get("hdr"),
+            "stereo": it.get("stereo"),
             "vcodec": it.get("vcodec"),
             "duration": it.get("duration"),
             "media_state": it.get("media_state"),

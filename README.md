@@ -49,7 +49,24 @@ Einstellbar unter ⚙ → *Ablageformat*. Die Vorschau zeigt Beispiele, Filme au
 | Alle Filme in einem Ordner | `Matrix (1999).mkv` |
 | Eigenes Format | frei, z. B. `{jahr}/{titel} ({jahr})/{titel} ({jahr})< [{aufloesung}]>` |
 
-Platzhalter: `{titel}` `{original}` `{jahr}` `{edition}` `{id}` `{aufloesung}` `{buchstabe}` `{jahrzehnt}`. `/` trennt Ordner, das letzte Stück ist der Dateiname ohne Endung. Was in `< >` steht, fällt weg, wenn der Film die Angabe nicht hat. `{edition}`, `{id}` und `{aufloesung}` müssen deshalb darin stehen.
+Platzhalter: `{titel}` `{original}` `{jahr}` `{edition}` `{3d}` `{id}` `{aufloesung}` `{buchstabe}` `{jahrzehnt}`. `/` trennt Ordner, das letzte Stück ist der Dateiname ohne Endung. Was in `< >` steht, fällt weg, wenn der Film die Angabe nicht hat. `{edition}`, `{3d}`, `{id}` und `{aufloesung}` müssen deshalb darin stehen.
+
+### 3D-Filme
+
+Kodi erkennt 3D an den Videodaten oder am Dateinamen. Dort müssen `3D` **und** die Anordnung stehen, deshalb heißen 3D-Filme hier z. B. `Avatar (2009) - 3D HSBS.mkv`:
+
+| Angabe | Bedeutung |
+|---|---|
+| `3D HSBS` / `3D SBS` | nebeneinander, halbe / volle Breite |
+| `3D HTAB` / `3D TAB` | übereinander (auch „OU“), halbe / volle Höhe |
+| `3D MVC` | Blu-ray 3D. Ob das läuft, hängt vom Abspielgerät ab, der Name ändert daran nichts. |
+| `3D` | Anordnung unbekannt, unter „Anpassen“ auswählen |
+
+- Erkannt werden alle üblichen Schreibweisen (`H-SBS`, `Half-OU`, `3DSBS` …), Angaben in den Videodaten und Maße wie 3840×1080.
+- Die Angabe geht beim Umbenennen nicht verloren. Fehlt `{3d}` in einem eigenen Format, hängt sie trotzdem am Namen.
+- Schreibweisen, die Kodi schon versteht (`Avatar (2009).3D.HSBS.mkv`), gelten als richtig.
+- Von Hand Gewähltes hat Vorrang und bleibt auch nach dem Umbenennen gespeichert.
+- 2D und 3D desselben Films sind keine Duplikate.
 
 In Kodi gehört zur Filmquelle die Option „Movies are in separate folders that match the movie title“: an, wenn jeder Film einen eigenen Ordner hat, sonst aus.
 
@@ -149,6 +166,7 @@ kodimod/system.py     Unterschiede zwischen Windows und Linux
 kodimod/folders.py    Filmordner auf mehreren Platten
 kodimod/naming.py     Namen parsen (Titel/Jahr/Edition/Teile)
 kodimod/layout.py     Ablageformat: Pfade bauen, prüfen, wiedererkennen
+kodimod/stereo.py     3D-Angaben erkennen und für Kodi schreiben
 kodimod/scanner.py    Bibliothek durchsuchen, Probleme und Duplikate erkennen, Vorschläge
 kodimod/quality.py    Auflösung einstufen, Kopien nach Bildqualität vergleichen
 kodimod/fixer.py      Umbenennungsplan, sichere Ausführung, Journal/Undo, Papierkorb

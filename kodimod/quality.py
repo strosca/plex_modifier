@@ -7,6 +7,8 @@ from __future__ import annotations
 import math
 from typing import Optional
 
+from . import stereo as S
+
 # Auflösungsklasse: (Label, ab Breite, ab Höhe, nominelle Megapixel, Richtwert in Mbit/s für H.264)
 # Breite ODER Höhe genügt: Breitbildfilme ohne schwarze Balken sind z.B. 1920x784 (= 1080p),
 # 4:3-Filme dagegen 1440x1080 (= 1080p).
@@ -33,13 +35,15 @@ AUDIO_KBIT_PER_CH = {
 
 TIE = 0.90            # ab 90 % der besten Wertung gilt eine Kopie als fast gleich gut
 DURATION_DIFF = 0.03  # ab 3 % Unterschied wird auf einen anderen Schnitt hingewiesen
+HALF_3D = 0.6         # halbe Bildbreite/-höhe je Auge gegenüber vollem 3D
 PAL_RATIO = (1.036, 1.048)  # 24 -> 25 Bilder/s: gut 4 % kürzer, gleicher Inhalt
 
 GERMAN = {"de", "deu", "ger"}
 
 
-def resolution_label(width: Optional[int], height: Optional[int]) -> Optional[str]:
-    w, h = width or 0, height or 0
+def resolution_label(width: Optional[int], height: Optional[int], stereo: Optional[str] = None) -> Optional[str]:
+    """Bei 3D zählt ein einzelnes Bild: 3840x1080 sind zwei Full-HD-Bilder nebeneinander, kein 4K."""
+    w, h, _ = S.one_view(width, height, stereo)
     if not w and not h:
         return None
     return next(c[0] for c in CLASSES if w >= c[1] or h >= c[2])
@@ -54,11 +58,12 @@ def _audio_bps(tracks: list) -> float:
     return total
 
 
-def rate(media: Optional[dict], size: int = 0) -> Optional[dict]:
+def rate(media: Optional[dict], size: int = 0, stereo: Optional[str] = None) -> Optional[dict]:
     """Bildqualität einer Datei; None, wenn Auflösung oder Bitrate nicht bestimmbar sind."""
     if not media or media.get("error"):
         return None
-    label = resolution_label(media.get("width"), media.get("height"))
+    label = resolution_label(media.get("width"), media.get("height"), stereo)
+    full = S.one_view(media.get("width"), media.get("height"), stereo)[2]
     total = media.get("bitrate") or 0
     if not total and size and media.get("duration"):
         total = size * 8 / media["duration"]
@@ -71,7 +76,9 @@ def rate(media: Optional[dict], size: int = 0) -> Optional[dict]:
     fill = effective / 1e6 / target
     # Zu wenig Bitrate: nutzbare Auflösung sinkt anteilig. Mehr als genug: höchstens 10 % Bonus.
     factor = fill if fill < 1 else 1 + 0.1 * min(1.0, math.log2(fill) / 2)
-    return {"label": label, "video_bitrate": int(video), "effective_bitrate": int(effective),
+    if full is False:
+        factor *= HALF_3D
+    return {"label": label, "full_3d": full, "video_bitrate": int(video), "effective_bitrate": int(effective),
             "target_bitrate": int(target * 1e6), "score": round(megapixel * factor, 3)}
 
 
@@ -112,7 +119,8 @@ def _entry(it: dict) -> dict:
         duration = media.get("duration")
     return {"id": it["id"], "size": it["size"], "media": media, "duration": duration,
             "label": it.get("resolution"), "broken": it.get("media_state") == "error",
-            "q": rate(media, prim.get("size") or 0)}
+            "stereo": prim.get("stereo"),
+            "q": rate(media, prim.get("size") or 0, prim.get("stereo"))}
 
 
 def _advantages(a: dict, b: dict) -> list[str]:
@@ -126,6 +134,8 @@ def _advantages(a: dict, b: dict) -> list[str]:
         target = qb["target_bitrate"] / CODEC_FACTOR.get(mb.get("vcodec") or "", 1.0) / 1e6
         out.append(f"{qb['label']}-Kopie hat zu wenig Bitrate ({_num(qb['video_bitrate'] / 1e6)} "
                    f"statt ca. {_num(target)} Mbit/s)")
+    if qa["full_3d"] and qb["full_3d"] is False:
+        out.append("volle statt halbe 3D-Auflösung")
     ratio = qa["effective_bitrate"] / max(qb["effective_bitrate"], 1)
     if ratio >= 1.15:
         note = " (nach Codec umgerechnet)" if ma.get("vcodec") != mb.get("vcodec") else ""
@@ -140,6 +150,8 @@ def _advantages(a: dict, b: dict) -> list[str]:
 
 def _warnings(best: dict, others: list[dict]) -> list[str]:
     out = []
+    if best["stereo"] == "3D MVC" and any(o["stereo"] != "3D MVC" for o in others):
+        out.append("3D MVC (Blu-ray 3D) spielen nur wenige Geräte ab – erst testen, bevor du die andere Kopie löschst.")
     if best["media"].get("audio"):
         german, unknown = _langs(best["media"])
         if not german and unknown:

@@ -1,11 +1,13 @@
 """Ablageformat: aus einer Vorlage wie "{titel} ({jahr})/{titel} ({jahr})" Pfade bauen und prüfen.
 
 Die Vorlage ist ein Pfad unterhalb der Bibliothek, ohne Dateiendung. "/" trennt Ordner.
-    {titel} {original} {jahr} {edition} {id} {aufloesung} {buchstabe} {jahrzehnt}
+    {titel} {original} {jahr} {edition} {3d} {id} {aufloesung} {buchstabe} {jahrzehnt}
 Was in < > steht, fällt weg, wenn der Platzhalter darin leer ist: "< - {edition}>".
 
 Enthält der letzte Ordner den Titel, bekommt jeder Film seinen eigenen Ordner ("own_folder").
 Sonst liegen die Dateien nebeneinander, direkt in der Bibliothek oder in Sammelordnern wie "A", "B".
+
+Die 3D-Angabe darf nie verloren gehen: Fehlt {3d} in der Vorlage, hängt sie trotzdem hinten am Namen.
 """
 from __future__ import annotations
 
@@ -15,8 +17,9 @@ from functools import lru_cache
 from typing import Optional
 
 from . import naming as N
+from . import stereo as S
 
-_NAME = "{titel} ({jahr})< - {edition}>< {id}>"
+_NAME = "{titel} ({jahr})< - {edition}>< - {3d}>< {id}>"
 STANDARD = f"{_NAME}/{_NAME}"
 PRESETS = {
     "standard": ("Ein Ordner pro Film", "Von Kodi empfohlen. Poster und NFO liegen beim Film.", STANDARD),
@@ -28,14 +31,14 @@ PRESETS = {
 
 FIELDS = {
     "titel": "Titel", "original": "Originaltitel", "jahr": "Erscheinungsjahr", "edition": "Edition, z.B. Extended",
-    "id": "TMDB- oder IMDb-ID, siehe Einstellung „ID im Namen“", "aufloesung": "Auflösung, z.B. 1080p",
+    "3d": "3D-Angabe für Kodi, z.B. 3D HSBS", "id": "TMDB- oder IMDb-ID, siehe Einstellung „ID im Namen“", "aufloesung": "Auflösung, z.B. 1080p",
     "buchstabe": "Anfangsbuchstabe", "jahrzehnt": "Jahrzehnt, z.B. 1990er",
 }
 ALIASES = {"auflösung": "aufloesung", "title": "titel", "year": "jahr", "originaltitel": "original"}
-OPTIONAL = {"edition", "id", "aufloesung"}   # hat nicht jeder Film
+OPTIONAL = {"edition", "id", "aufloesung", "3d"}   # hat nicht jeder Film
 FREE_TEXT = {"titel", "original", "edition"}
 PATTERNS = {
-    "titel": r"[^/]+?", "original": r"[^/]+?", "edition": r"[^/]+?", "jahr": r"(?:18|19|20)\d\d",
+    "titel": r"[^/]+?", "original": r"[^/]+?", "edition": r"(?!3D\b)[^/]+?", "3d": S.TAG, "jahr": r"(?:18|19|20)\d\d",
     "id": r"[\[{](?:tmdb|imdb|tvdb)(?:id)?[=-][^\]}/]+[\]}]", "aufloesung": r"(?:\d{3,4}p|SD)",
     "buchstabe": r"(?:[A-Z]|0-9)", "jahrzehnt": r"\d{3}0er",
 }
@@ -94,6 +97,10 @@ def _parse(seg: str, inner: bool = False) -> list:
     return out
 
 
+def _grp(name: str) -> str:
+    return "d3" if name == "3d" else name   # Gruppennamen dürfen nicht mit einer Ziffer beginnen
+
+
 def _flat(tokens: list) -> list:
     return [t for k, v in tokens for t in (_flat(v) if k == "opt" else [(k, v)])]
 
@@ -127,8 +134,23 @@ class Layout:
             raise LayoutError("Im Filmordner muss auch {jahr} stehen, sonst landen gleichnamige Filme im selben Ordner.")
         for raw, toks in zip(segs, parsed):
             self._check_segment(raw, toks, toks in self.cats)
+        # Vorlage ohne {3d}: Angabe selbst anhängen, an die Datei für Kodi, an den Ordner gegen Verwechslung mit 2D
+        self.auto_file = "3d" not in _names(self.file)
+        self.auto_folder = self.own_folder and "3d" not in _names(self.folder)
+        self._check_3d_visible()
         self.names = set().union(*map(_names, parsed))
         self.has_id = any("id" in _names(p) for p in parsed)
+
+    def _check_3d_visible(self) -> None:
+        if self.auto_file:
+            return
+        base = {"titel": "X", "original": "X", "jahr": "2000", "buchstabe": "X", "jahrzehnt": "2000er", "3d": "3D HSBS"}
+        for n in range(8):
+            v = {**base, **{k: x for i, (k, x) in enumerate((("edition", "E"), ("id", "{tmdb=1}"), ("aufloesung", "SD")))
+                            if n >> i & 1}}
+            if S.in_name(self._render(self.file, v).strip()) != "SBS":
+                raise LayoutError("{3d} muss zwischen Leerzeichen, Punkt, Binde- oder Unterstrich stehen, "
+                                  "z.B. < - {3d}>. In Klammern erkennt Kodi es nicht.")
 
     @staticmethod
     def _check_segment(raw: str, toks: list, is_cat: bool) -> None:
@@ -175,15 +197,21 @@ class Layout:
         return re.sub(r"\s+", " ", "".join(out))
 
     def render(self, *, titel: str, jahr: int, original: Optional[str] = None, edition: Optional[str] = None,
-               id: Optional[str] = None, aufloesung: Optional[str] = None) -> tuple[str, str]:
-        """-> (Ordner relativ zur Bibliothek oder "", Dateiname ohne Endung)"""
+               id: Optional[str] = None, aufloesung: Optional[str] = None, stereo: Optional[str] = None,
+               folder_stereo: Optional[str] = "") -> tuple[str, str]:
+        """-> (Ordner relativ zur Bibliothek oder "", Dateiname ohne Endung)
+
+        folder_stereo: 3D-Angabe für den Ordner, falls anders als bei der Datei (2D und 3D im selben Ordner)
+        """
         ed = N.sanitize_title(edition or "").replace("{", "").replace("}", "")
         v = self._derive({"titel": N.sanitize_title(titel), "original": N.sanitize_title(original or ""), "jahr": jahr,
-                          "edition": ed, "id": id, "aufloesung": aufloesung})
+                          "edition": ed, "id": id, "aufloesung": aufloesung, "3d": stereo})
+        fv = v if folder_stereo == "" else {**v, "3d": folder_stereo or ""}
         dirs = [self._render(c, v).strip() for c in self.cats]
         if self.folder:
-            dirs.append(self._render(self.folder, v).strip())
-        return "/".join(d.rstrip(". ") for d in dirs), self._render(self.file, v).strip().rstrip(". ")
+            dirs.append(self._render(self.folder, fv).strip() + (f" - {fv['3d']}" if self.auto_folder and fv["3d"] else ""))
+        return "/".join(d.rstrip(". ") for d in dirs), self._render(self.file, v).strip().rstrip(". ") + \
+            (f" - {v['3d']}" if self.auto_file and v["3d"] else "")
 
     # ------------------------------------------------------------------ Erkennen
     def _regex(self, toks: list, known: dict, seen: set) -> str:
@@ -202,18 +230,18 @@ class Layout:
             elif val in known:
                 out.append(re.escape(known[val]))
             elif val in seen:
-                out.append(f"(?P={val})")
+                out.append(f"(?P={_grp(val)})")
             else:
                 seen.add(val)
-                out.append(f"(?P<{val}>{PATTERNS[val]})")
+                out.append(f"(?P<{_grp(val)}>{PATTERNS[val]})")
         return "".join(out)
 
     def _match(self, toks: list, name: str, known: Optional[dict] = None) -> Optional[dict]:
-        known = {k: v for k, v in (known or {}).items() if k not in ("id", "aufloesung")}  # dürfen abweichen
+        known = {k: v for k, v in (known or {}).items() if k not in ("id", "aufloesung", "3d")}  # dürfen abweichen
         m = re.fullmatch(self._regex(toks, known, set()), name)
         if not m:
             return None
-        got = {k: v or "" for k, v in m.groupdict().items()}
+        got = {"3d" if k == "d3" else k: v or "" for k, v in m.groupdict().items()}
         if has_junk(got.get("edition", ""), True) or any(has_junk(got.get(k, "")) for k in ("titel", "original")):
             return None
         if got.get("jahr") and int(got["jahr"]) > N.max_year():
@@ -221,14 +249,26 @@ class Layout:
         return {**known, **got}
 
     def match_folder(self, name: str) -> Optional[dict]:
-        return self._match(self.folder, name) if self.folder else None
+        return self._match_3d(self.folder, name) if self.folder else None
+
+    def _match_3d(self, toks: list, name: str, known: Optional[dict] = None) -> Optional[dict]:
+        """Wie _match, lässt aber jede 3D-Angabe gelten, die Kodi versteht ("Avatar (2009).3D.HSBS")."""
+        bare = S.strip_tag(name)
+        tries = [(name, None)] + ([bare] if bare else [])
+        if "3d" not in _names(toks):
+            tries.reverse()   # sonst hielte z.B. "{jahr} - {titel}" die Angabe für einen Teil des Titels
+        for text, label in tries:
+            got = self._match(toks, text, known)
+            if got:
+                return {**got, "3d": label} if label else got
+        return None
 
     def match_file(self, stem: str, known: Optional[dict] = None, versions: bool = False) -> Optional[dict]:
         """versions: mehrere Dateien eines Films, dann ist ein Zusatz wie " - 1080p" erlaubt."""
         stem = PART_RE.sub("", stem)
-        got = self._match(self.file, stem, known)
+        got = self._match_3d(self.file, stem, known)
         if not got and versions and " - " in stem:
-            got = self._match(self.file, stem.rsplit(" - ", 1)[0], known)
+            got = self._match_3d(self.file, stem.rsplit(" - ", 1)[0], known)
         return got
 
     def is_category(self, parts: list) -> bool:
@@ -268,9 +308,20 @@ def from_config(config) -> Layout:
         return get(STANDARD)
 
 
-def recognise(layout: Layout, folder: str, stem: str) -> Optional[dict]:
-    """Titel/Jahr/Edition aus einem bereits sauberen Namen (gewähltes Format oder "Titel (Jahr)")."""
-    for lay in (layout, get(STANDARD)):
+def known_layouts(config) -> list:
+    """Das gewählte Format, "Titel (Jahr)" und früher benutzte Formate."""
+    out = [from_config(config), get(STANDARD)]
+    for fmt in config["layout_known"] or []:
+        try:
+            out.append(get(str(fmt)))
+        except LayoutError:
+            pass
+    return list(dict.fromkeys(out))
+
+
+def recognise(layouts: list, folder: str, stem: str) -> Optional[dict]:
+    """Titel/Jahr/Edition aus einem bereits sauberen Namen."""
+    for lay in layouts:
         if folder and lay.folder:
             vals = lay.match_folder(folder)
             if vals and lay.match_file(stem, vals, True):

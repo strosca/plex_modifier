@@ -13,6 +13,8 @@ import unicodedata
 from difflib import SequenceMatcher
 from typing import Optional
 
+from . import stereo
+
 VIDEO_EXT = {
     ".mkv", ".mp4", ".m4v", ".avi", ".mov", ".wmv", ".mpg", ".mpeg", ".ts",
     ".m2ts", ".mts", ".webm", ".flv", ".vob", ".divx", ".xvid", ".ogm", ".3gp", ".iso",
@@ -43,7 +45,7 @@ JUNK_TOKENS = {
     # Auflösung / Qualität
     "480p", "480i", "576p", "576i", "720p", "720i", "1080p", "1080i", "2160p", "4k", "uhd",
     "hd", "fhd", "sd", "hdr", "hdr10", "hdr10+", "hdr10plus", "dv", "dovi", "sdr", "10bit", "8bit",
-    "hq", "lq", "3d", "hsbs", "hou", "sbs",
+    "hq", "lq", "hsbs", "hou", "sbs",
     # Quelle
     "bluray", "blu-ray", "bdrip", "brrip", "bd", "bd25", "bd50", "bdremux", "remux", "dvdrip",
     "dvd", "dvd5", "dvd9", "dvdr", "dvdscr", "webrip", "web-dl", "webdl", "web", "hdtv", "hdrip",
@@ -164,6 +166,7 @@ def parse_name(name: str, is_file: bool = True, folder: Optional[str] = None) ->
     res = {
         "title": "", "year": None, "edition": None, "part": None,
         "tmdb": None, "imdb": None, "tvdb": None, "junk": False, "resolution": None,
+        "stereo": None, "stereo_maybe": False, "title3d": False,
     }
     stem = name
     if is_file:
@@ -199,7 +202,9 @@ def parse_name(name: str, is_file: bool = True, folder: Optional[str] = None) ->
         res["part"] = int(m.group(1))
         stem = stem[:m.start()]
 
-    s = stem
+    st = stereo.split(stem)
+    res.update(stereo=st["label"], stereo_maybe=st["maybe"], title3d=st["title3d"])
+    s = stem = st["rest"]
     if " " not in s.strip():
         if re.search(r"[._]", s):
             res["junk"] = True

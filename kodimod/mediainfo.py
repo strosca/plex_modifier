@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import system
+from . import stereo, system
 
 
 def file_key(path: Path) -> Optional[str]:
@@ -79,9 +79,10 @@ class MediaInfo:
                 self._cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 self._cache = {}
-            # Fehler und Einträge ohne Laufzeit (ältere Versionen) neu analysieren
+            # Fehler und Einträge ohne Laufzeit oder 3D-Prüfung (ältere Versionen) neu analysieren
             self._cache = {k: v for k, v in self._cache.items()
-                           if isinstance(v, dict) and not v.get("error") and v.get("duration")}
+                           if isinstance(v, dict) and not v.get("error") and v.get("duration")
+                           and "stereo" in v}
         if self.ffprobe:
             for _ in range(2):
                 threading.Thread(target=self._worker, daemon=True).start()
@@ -183,7 +184,7 @@ class MediaInfo:
             "duration": extract_duration(data),
             "bitrate": int(fmt.get("bit_rate") or 0),
             "title": (fmt.get("tags") or {}).get("title") or (fmt.get("tags") or {}).get("TITLE"),
-            "audio": [], "subs": [],
+            "audio": [], "subs": [], "stereo": None,
         }
         for st in data.get("streams", []):
             ctype = st.get("codec_type")
@@ -194,13 +195,34 @@ class MediaInfo:
                 info["vcodec"] = st.get("codec_name")
                 hdr = st.get("color_transfer") in ("smpte2084", "arib-std-b67")
                 info["hdr"] = hdr
+                info["stereo"] = stereo.from_probe(st)
             elif ctype == "audio":
                 info["audio"].append({"lang": lang, "codec": st.get("codec_name"), "ch": st.get("channels")})
             elif ctype == "subtitle":
                 info["subs"].append(lang or "?")
+        if not info["stereo"] and info.get("vcodec") in ("h264", "hevc"):
+            info["stereo"] = self._probe_frame(path, info.get("width") or 0, info.get("height") or 0)
         if not info["duration"]:
             info["duration_msg"] = err_msg or "Datei enthält keine Laufzeitangabe (evtl. unvollständig/defekt)"
         return info
+
+    def _probe_frame(self, path: Path, w: int, h: int) -> Optional[dict]:
+        """Viele SBS/TAB-Videos tragen die 3D-Angabe nur im Bildstrom: ein einzelnes Bild ansehen."""
+        try:
+            out = subprocess.run(
+                [self.ffprobe, "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1", "-show_frames",
+                 "-show_entries", "frame=side_data_list:frame_tags=stereo_mode", "-print_format", "json", str(path)],
+                capture_output=True, timeout=60, check=False, **system.NO_WINDOW,
+            )
+            frames = json.loads(out.stdout.decode("utf-8", "replace") or "{}").get("frames") or []
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
+        if not frames:
+            return None
+        # je nach ffmpeg-Version steht die Anordnung in den Tags oder in den Zusatzdaten des Bildes
+        got = stereo.from_probe({"width": w, "height": h, "tags": frames[0].get("tags"),
+                                 "side_data_list": frames[0].get("side_data_list")})
+        return dict(got, embedded=False) if got else None   # ob Kodi das auswertet, ist nicht sicher: lieber im Namen
 
     def thumbnail(self, path: Path, fraction: float, duration: Optional[int], width: int = 480) -> Optional[bytes]:
         """JPEG-Standbild bei `fraction` der Laufzeit (zur Identifikation unklarer Filme)."""

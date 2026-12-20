@@ -15,6 +15,7 @@ DEFAULTS = {
     "libraries": [],            # leer = automatisch unter media_root erkennen
     "layout": "standard",       # Ablageformat, siehe layout.PRESETS, oder "custom"
     "layout_custom": "",        # Vorlage für "custom"
+    "layout_known": [],         # früher benutzte Formate, um deren Namen wiederzuerkennen
     "bind": system.DEFAULT_BIND,
     "port": 8788,               # (Plex Modifier: 8787) belegt -> nächster freier Port
     "tmdb_api_key": "",         # v3-API-Key oder v4-Read-Access-Token
@@ -87,6 +88,8 @@ class Config:
                 pass
 
     def update(self, changes: dict) -> None:
+        from .layout import format_of
+        before = format_of(self["layout"], self["layout_custom"])
         for key, val in changes.items():
             if key not in DEFAULTS:
                 continue
@@ -99,6 +102,8 @@ class Config:
                     val = [v.strip() for v in val.splitlines() if v.strip()]
                 val = [str(v) for v in val]
             self.values[key] = val
+        if format_of(self["layout"], self["layout_custom"]) != before:
+            self.values["layout_known"] = [before, *(f for f in self["layout_known"] if f != before)][:8]
         self._normalize()
         self.save()
 
